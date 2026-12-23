@@ -1,0 +1,555 @@
+.linotch-container,
+.linotch-glass-backdrop,
+.linotch-notch {
+    background-color: transparent;
+    border: none;
+    margin: 0;
+    padding: 0;
+}
+
+/* Hover-expanded primary date & time view */
+.linotch-content {
+    padding: 34px 28px 26px 28px;
+}
+
+.linotch-datetime-row {
+    spacing: 12px;
+}
+
+.linotch-mascot-box {
+    padding: 0 2px;
+}
+
+.linotch-mascot {
+    width: 42px;
+    height: 36px;
+}
+
+/* View 3: System stats rings (CPU, RAM, SSD, GPU) */
+.linotch-stats-view {
+    padding: 32px 24px 25px 24px;
+}
+
+.linotch-stats-row {
+    spacing: 14px;
+}
+
+.linotch-stat-item {
+    spacing: 3px;
+}
+
+.linotch-stat-ring {
+    width: 48px;
+    height: 48px;
+}
+
+.linotch-stat-percent {
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 11.5px;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+/* View 4: Clipboard history (last 5 images or text side by side) */
+.linotch-clipboard-view {
+    padding: 32px 18px 25px 18px;
+}
+
+.linotch-clipboard-row {
+    spacing: 6px;
+}
+
+.linotch-clip-card {
+    width: 64px;
+    height: 60px;
+    padding: 6px;
+    border-radius: 10px;
+    background-color: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.linotch-clip-card:hover {
+    background-color: rgba(255, 255, 255, 0.17);
+    border-color: rgba(255, 255, 255, 0.34);
+}
+
+.linotch-clip-card-active {
+    border-color: rgba(59, 158, 255, 0.65);
+}
+
+.linotch-clip-card-image {
+    padding: 0;
+}
+
+.linotch-clip-image-thumb {
+    width: 62px;
+    height: 58px;
+    border-radius: 9px;
+}
+
+.linotch-clip-image-fallback {
+    color: rgba(255, 255, 255, 0.72);
+}
+
+.linotch-clip-text {
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 9.5px;
+    font-weight: 500;
+    max-width: 50px;
+    max-height: 46px;
+}
+
+.linotch-clip-empty {
+    spacing: 7px;
+}
+
+.linotch-clip-empty-icon {
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.linotch-clip-empty-label {
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 11.5px;
+}
+
+/* Shared empty view state */
+.linotch-view-empty {
+    spacing: 7px;
+}
+
+.linotch-view-empty-icon {
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.linotch-view-empty-label {
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 11.5px;
+}
+
+/* View 5: Pomodoro timer */
+.linotch-pomodoro-view {
+    padding: 32px 26px 25px 26px;
+}
+
+.linotch-pomodoro-row {
+    spacing: 14px;
+}
+
+.linotch-pomo-ring {
+    width: 46px;
+    height: 46px;
+}
+
+.linotch-pomo-time-col {
+    spacing: 1px;
+}
+
+.linotch-pomo-time {
+    color: #ffffff;
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.4px;
+    font-feature-settings: "tnum";
+}
+
+.linotch-pomo-phase-btn {
+    padding: 1px 0;
+    border: none;
+    background-color: transparent;
+}
+
+.linotch-pomo-phase-label {
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.linotch-pomo-controls {
+    spacing: 6px;
+}
+
+.linotch-pomo-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.linotch-pomo-btn:hover {
+    background-color: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+}
+
+.linotch-pomo-play-btn {
+    width: 32px;
+    height: 32px;
+    color: #ffffff;
+}
+
+/* View 6: Notifications history */
+.linotch-notifs-view {
+    padding: 32px 22px 25px 22px;
+}
+
+.linotch-notifs-row {
+    spacing: 8px;
+}
+
+.linotch-notif-card {
+    padding: 7px 10px;
+    border-radius: 11px;
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.linotch-notif-card:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.26);
+}
+
+.linotch-notif-card-inner {
+    spacing: 10px;
+}
+
+.linotch-notif-card-icon {
+    icon-size: 30px;
+    color: #ffffff;
+}
+
+.linotch-notif-card-text-col {
+    spacing: 2px;
+}
+
+.linotch-notif-card-top {
+    spacing: 6px;
+}
+
+.linotch-notif-card-name {
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.linotch-notif-card-age {
+    color: rgba(255, 255, 255, 0.45);
+    font-size: 10px;
+    font-feature-settings: "tnum";
+}
+
+.linotch-notif-card-body {
+    color: rgba(255, 255, 255, 0.76);
+    font-size: 11px;
+    max-height: 28px;
+}
+
+.linotch-notif-side-col {
+    spacing: 5px;
+}
+
+.linotch-notif-actions,
+.linotch-notif-pager {
+    spacing: 3px;
+}
+
+.linotch-notif-icon-btn {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.09);
+    border: none;
+    color: rgba(255, 255, 255, 0.78);
+}
+
+.linotch-notif-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+}
+
+.linotch-notif-clear-btn {
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.09);
+    border: none;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.linotch-notif-clear-btn:hover {
+    background-color: rgba(255, 69, 58, 0.3);
+    color: #ff6961;
+}
+
+.linotch-notif-pager-label {
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 2px;
+    font-feature-settings: "tnum";
+}
+
+/* View 7: Audio controls (MPRIS) */
+.linotch-audio-view {
+    padding: 31px 22px 24px 22px;
+}
+
+.linotch-audio-content {
+    spacing: 6px;
+}
+
+.linotch-audio-top {
+    spacing: 10px;
+}
+
+.linotch-audio-app-btn {
+    padding: 3px 4px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background-color: transparent;
+}
+
+.linotch-audio-app-switchable {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.14);
+    padding: 3px 6px 3px 4px;
+}
+
+.linotch-audio-app-switchable:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.3);
+}
+
+.linotch-audio-app-inner {
+    spacing: 4px;
+}
+
+.linotch-audio-app-icon {
+    icon-size: 30px;
+    color: #ffffff;
+}
+
+.linotch-audio-switch-badge {
+    color: rgba(255, 255, 255, 0.75);
+    font-size: 9.5px;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+.linotch-audio-track-col {
+    spacing: 1px;
+}
+
+.linotch-audio-title {
+    color: #ffffff;
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+.linotch-audio-subtitle {
+    color: rgba(255, 255, 255, 0.62);
+    font-size: 10.5px;
+}
+
+.linotch-audio-transport {
+    spacing: 4px;
+}
+
+.linotch-audio-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.linotch-audio-btn:hover {
+    background-color: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+}
+
+.linotch-audio-play-btn {
+    width: 30px;
+    height: 30px;
+    background-color: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+}
+
+.linotch-audio-play-btn:hover {
+    background-color: rgba(255, 255, 255, 0.28);
+}
+
+.linotch-audio-bar-row {
+    spacing: 8px;
+}
+
+.linotch-audio-bar {
+    height: 12px;
+}
+
+.linotch-audio-time {
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 9.5px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+
+.linotch-time-box {
+    spacing: 4px;
+}
+
+.linotch-time {
+    color: #ffffff;
+    font-size: 38px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    font-feature-settings: "tnum";
+}
+
+.linotch-time-period {
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding-bottom: 6px;
+}
+
+.linotch-date-box {
+    spacing: 3px;
+}
+
+.linotch-day {
+    color: #ffffff;
+    font-size: 17px;
+    font-weight: 600;
+}
+
+.linotch-date {
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 13px;
+    font-weight: 400;
+}
+
+/* Scrollable page indicator dots */
+.linotch-dots-row {
+    spacing: 2px;
+    min-height: 18px;
+    padding-bottom: 7px;
+}
+
+.linotch-dot-btn {
+    padding: 3px;
+    border: none;
+    background-color: transparent;
+}
+
+.linotch-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.3);
+}
+
+.linotch-dot-active {
+    background-color: #ffffff;
+}
+
+.linotch-dot-has-items {
+    background-color: #3b9eff;
+}
+
+/* Top strip view header across all expanded views */
+.linotch-view-header {
+    padding: 0 24px;
+    spacing: 6px;
+}
+
+.linotch-view-header-icon {
+    color: rgba(255, 255, 255, 0.75);
+}
+
+.linotch-view-header-title {
+    color: rgba(255, 255, 255, 0.9);
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.linotch-shelf-count-badge {
+    background-color: rgba(59, 158, 255, 0.28);
+    color: #64b5ff;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+}
+
+/* Compact in-notch status notifications */
+.linotch-toast {
+    padding: 0 24px;
+    spacing: 8px;
+}
+
+.linotch-toast-compact {
+    padding: 0 18px;
+    spacing: 5px;
+}
+
+.linotch-toast-compact .linotch-toast-bar {
+    min-width: 34px;
+}
+
+.linotch-toast-icon {
+    icon-size: 15px;
+}
+
+.linotch-toast-label {
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.linotch-toast-bar {
+    height: 14px;
+    min-width: 48px;
+}
+
+.linotch-toast-value {
+    font-size: 11.5px;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+/* Expanded app notification banner */
+.linotch-app-notif {
+    padding: 14px 30px;
+    spacing: 14px;
+}
+
+.linotch-app-notif-icon-box {
+    width: 42px;
+    height: 42px;
+}
+
+.linotch-app-notif-icon {
+    icon-size: 40px;
+    color: #ffffff;
+}
+
+.linotch-app-notif-text-col {
+    spacing: 2px;
+}
+
+.linotch-app-notif-name {
+    color: #ffffff;
+    font-size: 13.5px;
+    font-weight: 700;
+}
+
+.linotch-app-notif-body {
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 12px;
+    font-weight: 400;
+    max-height: 34px;
+}

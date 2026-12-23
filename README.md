@@ -1,0 +1,61 @@
+# Linotch
+
+A GNOME Shell extension that renders a macOS-style notch at the top center of the primary monitor.
+
+## Features
+
+- **Scrollable expanded notch (hover to open)**:
+  - **View 1 — Primary Date & Time**: Displays the current time on the left (24-hour or optional 12-hour AM/PM via settings), a small rounded mascot whose eyes follow your cursor in the center, and the written day and date on the right (`Day` / `dd of Month`).
+  - **View 2 — Drag-and-Drop File Shelf** *(scroll over the notch, click the second page dot, or drag a file directly toward the notch)*: Drop files from Nautilus, browsers, or other apps onto the shelf, switch apps or workspaces, and drag individual files (or **Drag All**) straight out into your target app. Powered by a lightweight GTK4 Wayland/X11 helper ([shelfHelper.js](shelfHelper.js)) for full native `Gdk.FileList` & `text/uri-list` drag-and-drop support.
+  - **View 3 — System Stats**: Shows live CPU, RAM, SSD, and GPU usage as hardware icons framed by circular capacity rings with usage percentages underneath.
+  - **View 4 — Clipboard**: Shows the last 5 copied text snippets or images side by side (deduplicated—re-copying a matching item moves it to the front; click any item to copy it back to the clipboard).
+  - **View 5 — Pomodoro**: Interactive Focus (`25:00`), Short Break (`05:00`), and Long Break (`15:00`) timer with a progress ring, cycle indicator, play/pause, reset, and phase skip controls.
+  - **View 6 — Notifications**: Browse recent app notifications with app icon, sender/message preview, timestamps, one-click open, dismiss, and clear controls.
+  - **View 7 — Audio Controls**: Reacts to any running MPRIS audio app (browsers, Spotify, VLC, MPV, etc.) with app icon, multi-app switcher when multiple players are active, track/tab name, back/play-pause/skip buttons, and a clickable seekable track bar.
+- **Expanded app notifications**: Automatically expands the notch when desktop apps send notifications, showing the app icon on the left with the app name and notification text stacked on the right (hover pauses dismissal, click opens the app, right-click dismisses; overrides default top banners while keeping notifications in GNOME's tray).
+- **Notch themes** *(configurable in GNOME Extensions / Extension Manager)*:
+  - **Solid** *(default)*: Pure solid black notch.
+  - **Frosted Glass**: Dark obsidian frosted glass that blurs the live desktop and open windows behind the notch with a subtle frost rim.
+  - **Liquid Glass**: Dark-toned refractive liquid glass powered by a custom GPU GLSL shader that bends, chromatically disperses, and dynamically morphs live light and colors behind the notch as it expands, switches views, or tracks the cursor.
+- **Notch shape**: Switch between **MacOS** (bezel-attached notch with concave top shoulders) and **Pill** (floating pill that expands into a full rounded rectangle with matching `22px` corners) in GNOME Extensions / Extension Manager settings.
+- **Idle notch width**: Choose between **Smaller** (2/3 width), **Default**, and **Larger** (4/3 width) for the compact idling notch in GNOME Extensions / Extension Manager settings.
+- **Mascot shape**: Customize the Date & Time mascot in GNOME Extensions / Extension Manager settings between **Rectangle**, **Square**, **Circle**, **Star**, **Hexagon**, **Cloud**, and **Tooth** (all with smooth rounded corners).
+- **Replaces default top-bar clock**: Automatically hides GNOME's built-in center Date & Time button in the top bar while enabled (in both primary-only and all-displays modes) and restores it when disabled.
+- **Multi-display support**: Toggle **Show on all displays** in GNOME Extensions / Extension Manager settings to display the notch on every connected monitor or only on the primary display.
+- **Compact in-notch notifications (no expansion)**: Shows brief color-coded icons, statuses, and progress bars directly inside the compact notch (and overrides the default bottom-of-screen GNOME OSD popup for volume, brightness, and microphone mute) when you toggle or adjust:
+  - Wi-Fi
+  - Bluetooth
+  - Aeroplane Mode
+  - Power Mode (`Saver`, `Balanced`, `Performance`)
+  - Caps Lock & Num Lock
+  - Audio Volume / Mute (overrides default system OSD)
+  - Microphone Mute / Unmute (overrides default system OSD)
+  - Screen Brightness (overrides default system OSD)
+  - Camera In Use / Not in Use (PipeWire + V4L2 detection)
+  - Night Light
+  - Do Not Disturb
+  - Workspace Switching
+
+## Supported GNOME Shell Versions
+
+GNOME Shell 45 – 51.
+
+## Install & Enable
+
+Symlink (or copy) this directory into your GNOME Shell extensions folder using the extension UUID (`linotch@linotch.dev`):
+
+```bash
+ln -s "$(pwd)" ~/.local/share/gnome-shell/extensions/linotch@linotch.dev
+```
+
+Then reload GNOME Shell:
+- **Wayland**: Log out and log back in (or test right away in a nested session with `dbus-run-session -- gnome-shell --nested --wayland`).
+- **X11**: Press `Alt+F2`, type `r`, and press `Enter`.
+
+Enable the extension:
+
+```bash
+gnome-extensions enable linotch@linotch.dev
+```
+
+Or enable **Linotch** from the GNOME Extensions app.

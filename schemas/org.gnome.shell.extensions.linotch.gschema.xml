@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.linotch" path="/org/gnome/shell/extensions/linotch/">
+    <key name="show-on-all-displays" type="b">
+      <default>false</default>
+      <summary>Show notch on all displays</summary>
+      <description>When enabled, displays the notch on every connected monitor instead of only the primary display.</description>
+    </key>
+    <key name="notch-theme" type="s">
+      <choices>
+        <choice value="solid"/>
+        <choice value="frosted"/>
+        <choice value="liquid"/>
+      </choices>
+      <default>'solid'</default>
+      <summary>Notch theme</summary>
+      <description>Visual material for the notch: Solid black, Frosted Glass, or refractive Liquid Glass.</description>
+    </key>
+    <key name="notch-shape" type="s">
+      <choices>
+        <choice value="macos"/>
+        <choice value="pill"/>
+      </choices>
+      <default>'macos'</default>
+      <summary>Notch shape</summary>
+      <description>Shape style of the notch: MacOS (bezel-attached with concave shoulders) or Pill (floating pill expanding into a rounded rectangle).</description>
+    </key>
+    <key name="idle-width" type="s">
+      <choices>
+        <choice value="smaller"/>
+        <choice value="default"/>
+        <choice value="larger"/>
+      </choices>
+      <default>'default'</default>
+      <summary>Idle notch width</summary>
+      <description>Width of the compact idling notch: Smaller (2/3 width), Default, or Larger (4/3 width).</description>
+    </key>
+    <key name="mascot-shape" type="s">
+      <choices>
+        <choice value="rectangle"/>
+        <choice value="square"/>
+        <choice value="circle"/>
+        <choice value="star"/>
+        <choice value="hexagon"/>
+        <choice value="cloud"/>
+        <choice value="tooth"/>
+      </choices>
+      <default>'rectangle'</default>
+      <summary>Mascot shape</summary>
+      <description>Shape of the cursor-following mascot displayed on the Date &amp; Time view.</description>
+    </key>
+    <key name="use-12-hour-time" type="b">
+      <default>false</default>
+      <summary>Use 12-hour time format</summary>
+      <description>Display the clock in 12-hour (AM/PM) format instead of 24-hour format.</description>
+    </key>
+  </schema>
+</schemalist>

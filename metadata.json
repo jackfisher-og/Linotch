@@ -1,0 +1,16 @@
+{
+  "uuid": "linotch@linotch.dev",
+  "name": "Linotch",
+  "description": "Adds a macOS-style notch to the top center of the screen.",
+  "settings-schema": "org.gnome.shell.extensions.linotch",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50",
+    "51"
+  ],
+  "version": 1
+}
