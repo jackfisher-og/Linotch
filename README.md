@@ -65,24 +65,19 @@ GNOME Shell 45 – 51.
 
 ## Install & Enable
 
-Symlink (or copy) this directory into your GNOME Shell extensions folder using the extension UUID (`linotch@linotch.dev`):
+1. Clone the repository directly into your GNOME Shell extensions folder:
 
 ```bash
-ln -s "$(pwd)" ~/.local/share/gnome-shell/extensions/linotch@linotch.dev
+git clone https://github.com/jackfisher-og/Linotch.git ~/.local/share/gnome-shell/extensions/linotch@linotch.dev
 ```
 
-Then reload GNOME Shell:
-- **Wayland**: Log out and log back in (or test right away in a nested session with `dbus-run-session -- gnome-shell --nested --wayland`).
-- **X11**: Press `Alt+F2`, type `r`, and press `Enter`.
-
-Enable the extension:
+2. Enable the extension:
 
 ```bash
-
 gnome-extensions enable linotch@linotch.dev
 ```
 
-Or enable **Linotch** from the GNOME Extensions app.
+3. Log out and log back in to reload GNOME Shell and start using Linotch.
 
 ## Screenshots
 <img width="550" height="228" alt="Screenshot From 2026-12-24 11-56-35" src="https://github.com/user-attachments/assets/d16d946a-77fd-4243-9c5d-b61bc20685e0" />
