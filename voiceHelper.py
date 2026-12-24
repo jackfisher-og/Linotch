@@ -9,8 +9,8 @@ and streams newline-delimited JSON events over stdout.
 """
 
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import glob
+import http.client
 import io
 import json
 import math
@@ -36,16 +36,18 @@ import wave
 SAMPLE_RATE = 16000
 CHANNELS = 1
 BYTES_PER_SAMPLE = 2
-FRAME_MS = 40
-FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) // 1000  # 640
-FRAME_BYTES = FRAME_SAMPLES * BYTES_PER_SAMPLE    # 1280
+FRAME_MS = 20
+FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) // 1000  # 320
+FRAME_BYTES = FRAME_SAMPLES * BYTES_PER_SAMPLE    # 640
 
-INITIAL_SETTLE_FRAMES = 5    # 200 ms (ignore mic ADC wake-up transient & Super+i key click)
-PREROLL_FRAMES = 8           # 320 ms pre-roll so "Open" is never clipped
-START_CONFIRM_FRAMES = 2     # 80 ms consecutive energy to trigger speech
-MIN_SPEECH_FRAMES = 6        # 240 ms minimum speech duration
-END_SILENCE_FRAMES = 18      # 720 ms silence ends an utterance
-MAX_UTTERANCE_FRAMES = 150   # 6.0 s hard cap per utterance
+INITIAL_SETTLE_FRAMES = 9    # 180 ms (ignore mic ADC wake-up transient & Super+i key click)
+PREROLL_FRAMES = 12          # 240 ms pre-roll so "Open" is never clipped
+START_CONFIRM_FRAMES = 3     # 60 ms consecutive energy to trigger speech
+MIN_SPEECH_FRAMES = 10       # 200 ms minimum speech duration
+END_SILENCE_FRAMES = 21      # 420 ms silence ends an utterance
+TRAILING_KEEP_FRAMES = 6     # 120 ms trailing padding kept in audio sent to STT
+RESUME_CONFIRM_FRAMES = 2    # 40 ms consecutive voice needed to reset silence counter
+MAX_UTTERANCE_FRAMES = 275   # 5.5 s hard cap per utterance
 
 _emit_lock = threading.Lock()
 _stop_event = threading.Event()
@@ -126,6 +128,9 @@ class IsleWhisperBackend:
     def _start(self):
         env = os.environ.copy()
         env['XDG_DATA_HOME'] = self._data_home
+        if 'ISLE_WHISPER_THREADS' not in env:
+            cpus = os.cpu_count() or 4
+            env['ISLE_WHISPER_THREADS'] = str(max(2, min(8, cpus)))
         self._proc = subprocess.Popen(
             [self._binary, '--model', self._model, '--language', 'en'],
             stdin=subprocess.PIPE,
@@ -248,32 +253,73 @@ class FasterWhisperBackend:
 
 
 class GoogleWebSpeechBackend:
-    """Zero-dependency fallback using Google Web Speech API over HTTPS."""
+    """Fast persistent-HTTPS speech recognition using Google Web Speech API."""
 
     name = 'google-web-speech'
-    # Public Chromium speech recognition endpoint used by SpeechRecognition
+    _HOST = 'www.google.com'
     _KEY = 'AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw'
 
-    def transcribe(self, pcm_bytes):
-        wav_data = pcm_to_wav_bytes(pcm_bytes)
-        url = (
-            'https://www.google.com/speech-api/v2/recognize?'
+    def __init__(self):
+        self._path = (
+            '/speech-api/v2/recognize?'
             + urllib.parse.urlencode({
                 'client': 'chromium',
                 'lang': 'en-US',
                 'key': self._KEY,
             })
         )
-        req = urllib.request.Request(
-            url,
-            data=wav_data,
-            headers={'Content-Type': f'audio/l16; rate={SAMPLE_RATE}'},
-            method='POST',
-        )
+        self._lock = threading.Lock()
+        self._conn = None
+        self._online_ok = True
+        self._prewarm()
+
+    def _prewarm(self):
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                body = resp.read().decode('utf-8', errors='ignore')
-        except (urllib.error.URLError, TimeoutError, OSError):
+            conn = http.client.HTTPSConnection(self._HOST, timeout=2.5)
+            conn.connect()
+            self._conn = conn
+        except Exception:
+            self._conn = None
+
+    def _reset_conn(self):
+        if self._conn:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def transcribe(self, pcm_bytes):
+        if not self._online_ok:
+            return None
+
+        wav_data = pcm_to_wav_bytes(pcm_bytes)
+        headers = {
+            'Content-Type': f'audio/l16; rate={SAMPLE_RATE}',
+            'Connection': 'keep-alive',
+        }
+
+        body = None
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    if not self._conn:
+                        self._conn = http.client.HTTPSConnection(self._HOST, timeout=2.5)
+                    self._conn.request('POST', self._path, body=wav_data, headers=headers)
+                    resp = self._conn.getresponse()
+                    raw = resp.read()
+                    if resp.status == 200:
+                        body = raw.decode('utf-8', errors='ignore')
+                    else:
+                        body = ''
+                    break
+                except (http.client.HTTPException, OSError, TimeoutError):
+                    self._reset_conn()
+                    if attempt == 1:
+                        self._online_ok = False
+                        return None
+
+        if not body:
             return ''
 
         for line in body.splitlines():
@@ -292,7 +338,53 @@ class GoogleWebSpeechBackend:
         return ''
 
     def close(self):
-        pass
+        with self._lock:
+            self._reset_conn()
+
+
+class HybridSpeechBackend:
+    """Fast pre-warmed HTTPS STT with automatic local offline fallback."""
+
+    name = 'hybrid'
+
+    def __init__(self, primary, fallback_factory=None):
+        self._primary = primary
+        self._fallback_factory = fallback_factory
+        self._fallback = None
+        self._fallback_tried = False
+
+    def _get_fallback(self):
+        if not self._fallback_tried:
+            self._fallback_tried = True
+            if self._fallback_factory:
+                try:
+                    self._fallback = self._fallback_factory()
+                except Exception:
+                    self._fallback = None
+        return self._fallback
+
+    def transcribe(self, pcm_bytes):
+        if self._primary:
+            res = self._primary.transcribe(pcm_bytes)
+            if res is not None and res != '':
+                return res
+            # res is None -> network unreachable; res == '' -> empty transcript, try local fallback
+            if res is None:
+                fb = self._get_fallback()
+                if fb:
+                    return fb.transcribe(pcm_bytes)
+                return ''
+            # Online returned empty: only invoke heavy fallback if primary didn't work
+            return ''
+
+        fb = self._get_fallback()
+        return fb.transcribe(pcm_bytes) if fb else ''
+
+    def close(self):
+        if self._primary:
+            self._primary.close()
+        if self._fallback:
+            self._fallback.close()
 
 
 def _find_isle_whisper():
@@ -312,7 +404,7 @@ def _find_isle_whisper():
     if default_home not in data_homes:
         data_homes.append(default_home)
 
-    preferred_models = ['small', 'base', 'tiny', 'medium']
+    preferred_models = ['tiny', 'base', 'small', 'medium']
     for data_home in data_homes:
         models_dir = os.path.join(data_home, 'isle', 'models')
         if not os.path.isdir(models_dir):
@@ -349,24 +441,36 @@ def _find_whisper_cli():
 
 def init_backend():
     isle_info = _find_isle_whisper()
-    if isle_info:
+    # Fast local models (tiny/base) run in ~0.3-0.6s offline on CPU; prefer them directly.
+    if isle_info and isle_info[1] in ('tiny', 'base'):
         try:
             return IsleWhisperBackend(*isle_info)
         except Exception as e:
             emit({'type': 'log', 'message': f'isle-whisper unavailable: {e}'})
 
-    cli_info = _find_whisper_cli()
-    if cli_info:
-        try:
+    # For heavier CPU models (small/medium) or no local model, use pre-warmed HTTPS STT
+    # (~150-300 ms) with automatic lazy fallback to local Whisper when offline.
+    def _make_local_fallback():
+        if isle_info:
+            return IsleWhisperBackend(*isle_info)
+        cli_info = _find_whisper_cli()
+        if cli_info:
             return WhisperCliBackend(*cli_info)
-        except Exception as e:
-            emit({'type': 'log', 'message': f'whisper-cli unavailable: {e}'})
+        try:
+            import faster_whisper  # noqa: F401
+            return FasterWhisperBackend()
+        except Exception:
+            return None
 
-    try:
-        import faster_whisper  # noqa: F401
-        return FasterWhisperBackend()
-    except Exception:
-        pass
+    web = GoogleWebSpeechBackend()
+    if web._conn is not None:
+        return HybridSpeechBackend(web, fallback_factory=_make_local_fallback)
+
+    # Offline right at startup: initialize local backend immediately
+    web.close()
+    local = _make_local_fallback()
+    if local:
+        return local
 
     return GoogleWebSpeechBackend()
 
@@ -544,7 +648,23 @@ def _query_sqlite_readonly(db_path, sql, params=()):
                 pass
 
 
-def _search_browser_sites(query):
+def _search_chromium_bookmarks(query):
+    query_norm = _normalize_site_text(query)
+    query_compact = query_norm.replace(' ', '')
+    if not query_compact or len(query_compact) < 2:
+        return None
+
+    best_url = None
+    best_score = 0
+    for title, url in _iter_chromium_bookmarks():
+        score = _score_site_candidate(query_norm, query_compact, title, url, True)
+        if score > best_score:
+            best_score = score
+            best_url = url
+    return best_url if best_score >= 76 else None
+
+
+def _search_browser_history(query):
     query_norm = _normalize_site_text(query)
     query_compact = query_norm.replace(' ', '')
     if not query_compact or len(query_compact) < 2:
@@ -560,17 +680,10 @@ def _search_browser_sites(query):
             best_score = score
             best_url = url
 
-    # 1. Chromium-family bookmarks
-    for title, url in _iter_chromium_bookmarks():
-        consider(title, url, True)
-
-    if best_score >= 98:
-        return best_url
-
     home = os.path.expanduser('~')
     like_pat = f'%{query_compact}%'
 
-    # 2. Firefox / Zen / LibreWolf places.sqlite (bookmarks + top history)
+    # 1. Firefox / Zen / LibreWolf places.sqlite (bookmarks + top history)
     ff_bases = [
         os.path.join(home, '.mozilla', 'firefox'),
         os.path.join(home, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox'),
@@ -616,7 +729,7 @@ def _search_browser_sites(query):
     if best_score >= 95:
         return best_url
 
-    # 3. Chromium-family History SQLite
+    # 2. Chromium-family History SQLite
     ch_bases = [
         os.path.join(home, '.config', 'google-chrome'),
         os.path.join(home, '.config', 'chromium'),
@@ -665,7 +778,7 @@ def _probe_single_domain(host):
     )
     ctx = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(req, timeout=1.4, context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=1.0, context=ctx) as resp:
             if resp.status < 500:
                 return resp.geturl() or url
     except urllib.error.HTTPError as e:
@@ -689,26 +802,29 @@ def _probe_tld_for_query(query):
     candidates = [f'{slug}.{tld}' for tld in tlds]
 
     results = {}
-    with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
-        future_map = {pool.submit(_probe_single_domain, host): idx for idx, host in enumerate(candidates)}
-        try:
-            for fut in as_completed(future_map, timeout=1.8):
-                idx = future_map[fut]
-                try:
-                    resolved = fut.result()
-                except Exception:
-                    resolved = None
-                if resolved:
-                    results[idx] = resolved
-                    # If .com succeeded, no need to wait for lower-priority TLDs
-                    if idx == 0:
-                        return resolved
-        except TimeoutError:
-            pass
+    done_count = 0
+    done_event = threading.Event()
+    lock = threading.Lock()
 
-    for idx in range(len(candidates)):
-        if idx in results:
-            return results[idx]
+    def _worker(idx, host):
+        nonlocal done_count
+        resolved = _probe_single_domain(host)
+        with lock:
+            if resolved:
+                results[idx] = resolved
+            done_count += 1
+            if (idx == 0 and resolved) or done_count >= len(candidates):
+                done_event.set()
+
+    for idx, host in enumerate(candidates):
+        threading.Thread(target=_worker, args=(idx, host), daemon=True).start()
+
+    done_event.wait(timeout=1.3)
+
+    with lock:
+        for idx in range(len(candidates)):
+            if idx in results:
+                return results[idx]
     return None
 
 
@@ -722,17 +838,22 @@ def resolve_site_url(query, allow_lucky=False):
     if re.fullmatch(r'(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?', cleaned_domain):
         return cleaned_domain if cleaned_domain.startswith(('http://', 'https://')) else f'https://{cleaned_domain}'
 
-    # 2. Local browser bookmarks & top history
-    local_match = _search_browser_sites(raw)
-    if local_match:
-        return local_match
+    # 2. Fast JSON bookmarks lookup (< 1 ms, no SQLite copy)
+    bookmark_match = _search_chromium_bookmarks(raw)
+    if bookmark_match:
+        return bookmark_match
 
-    # 3. Fast concurrent HTTPS TLD probe (e.g. "YouTube" -> https://youtube.com)
+    # 3. Fast concurrent HTTPS TLD probe (e.g. "YouTube" -> https://youtube.com in ~100 ms)
     probed = _probe_tld_for_query(raw)
     if probed:
         return probed
 
-    # 4. DuckDuckGo I'm Feeling Lucky redirect when explicitly opening a website
+    # 4. Browser SQLite history / Firefox bookmarks fallback (for custom/niche site titles)
+    history_match = _search_browser_history(raw)
+    if history_match:
+        return history_match
+
+    # 5. DuckDuckGo I'm Feeling Lucky redirect when explicitly opening a website
     if allow_lucky:
         encoded = urllib.parse.quote_plus(f'\\{raw}')
         return f'https://duckduckgo.com/?q={encoded}'
@@ -872,13 +993,15 @@ def main():
             in_speech = False
             above_count = 0
             silence_count = 0
+            resume_voice_count = 0
             speech_frames = 0
             utterance_chunks = []
             last_emitted_level = -1.0
 
             def process_frame(frame):
                 nonlocal noise_floor, noise_seeded, frame_index, in_speech, above_count
-                nonlocal silence_count, speech_frames, utterance_chunks, last_emitted_level
+                nonlocal silence_count, resume_voice_count, speech_frames, utterance_chunks
+                nonlocal last_emitted_level
 
                 frame_index += 1
                 rms = compute_rms(frame)
@@ -890,10 +1013,11 @@ def main():
                     noise_floor = max(35.0, min(600.0, rms))
                     noise_seeded = True
 
-                threshold = max(noise_floor * 3.0, noise_floor + 140.0, 180.0)
-                is_voice = rms >= threshold
+                start_threshold = max(noise_floor * 3.0, noise_floor + 140.0, 180.0)
+                hold_threshold = max(noise_floor * 2.5, noise_floor + 115.0, 155.0)
+                is_voice = rms >= (hold_threshold if in_speech else start_threshold)
 
-                if frame_index % 2 == 0:
+                if frame_index % 3 == 0:
                     norm = max(0.0, min(1.0, (rms - noise_floor * 1.25) / max(1000.0, noise_floor * 6.0)))
                     if abs(norm - last_emitted_level) >= 0.03 or (norm == 0.0 and last_emitted_level > 0.0):
                         last_emitted_level = norm
@@ -907,19 +1031,29 @@ def main():
                         if above_count >= START_CONFIRM_FRAMES:
                             in_speech = True
                             silence_count = 0
+                            resume_voice_count = 0
                             speech_frames = above_count
                             utterance_chunks = list(preroll)
                             preroll.clear()
                             emit({'type': 'speech_start'})
                     else:
                         above_count = 0
-                        noise_floor = max(30.0, min(800.0, noise_floor * 0.94 + rms * 0.06))
+                        noise_floor = max(30.0, min(800.0, noise_floor * 0.96 + rms * 0.04))
                 else:
                     utterance_chunks.append(frame)
                     if is_voice:
                         speech_frames += 1
-                        silence_count = 0
+                        if silence_count == 0:
+                            resume_voice_count = 0
+                        else:
+                            resume_voice_count += 1
+                            if resume_voice_count >= RESUME_CONFIRM_FRAMES:
+                                silence_count = 0
+                                resume_voice_count = 0
+                            else:
+                                silence_count += 1
                     else:
+                        resume_voice_count = 0
                         silence_count += 1
 
                     hit_silence = silence_count >= END_SILENCE_FRAMES
@@ -927,7 +1061,14 @@ def main():
 
                     if hit_silence or hit_cap:
                         if speech_frames >= MIN_SPEECH_FRAMES:
-                            pcm_data = b''.join(utterance_chunks)
+                            # Trim excess trailing silence to keep audio compact and STT fast
+                            trim = max(0, silence_count - TRAILING_KEEP_FRAMES)
+                            chunks_to_send = (
+                                utterance_chunks[:-trim]
+                                if trim > 0 and trim < len(utterance_chunks)
+                                else utterance_chunks
+                            )
+                            pcm_data = b''.join(chunks_to_send)
                             try:
                                 utterance_queue.put_nowait(pcm_data)
                             except queue.Full:
@@ -943,6 +1084,7 @@ def main():
                         in_speech = False
                         above_count = 0
                         silence_count = 0
+                        resume_voice_count = 0
                         speech_frames = 0
                         utterance_chunks = []
 

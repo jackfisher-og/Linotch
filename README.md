@@ -39,7 +39,7 @@ A GNOME Shell extension that renders a macOS-style notch at the top center of th
 
 ## Notch Voice Assistant (`Super + I`)
 
-Press **`Super + I`** to open the voice assistant and **`Super + I`** again to close it. The notch stays open while listening and automatically runs your command after a short pause (~0.7s) once you finish speaking. If a spoken app or site cannot be found, `"App is unavailable"` is shown underneath the mascot and the assistant stays open so you can try again.
+Press **`Super + I`** to open the voice assistant and **`Super + I`** again to close it. The notch stays open while listening and automatically runs your command after a short pause (~0.4s) once you finish speaking. If a spoken app or site cannot be found, `"App is unavailable"` is shown underneath the mascot and the assistant stays open so you can try again.
 
 ### Available Voice Commands
 
