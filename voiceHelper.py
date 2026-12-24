@@ -1612,6 +1612,420 @@ def resolve_song(query, platform='spotify'):
     }
 
 
+# --- Local File & Folder Resolution ---
+
+_SKIP_WALK_DIRS = frozenset({
+    'node_modules', '__pycache__', '.git', '.hg', '.svn', '.cache', '.local',
+    '.config', '.var', '.mozilla', '.zen', '.npm', '.cargo', '.rustup',
+    'venv', '.venv', 'dist', 'build', 'target', 'snap', 'Trash',
+})
+
+_FILE_TYPE_HINTS = {
+    'pdf': {'.pdf'},
+    'text': {'.txt', '.md', '.log', '.rtf'},
+    'markdown': {'.md', '.markdown'},
+    'doc': {'.doc', '.docx', '.odt', '.rtf', '.pdf'},
+    'document': {'.doc', '.docx', '.odt', '.rtf', '.pdf', '.txt', '.md'},
+    'spreadsheet': {'.xlsx', '.xls', '.ods', '.csv', '.tsv'},
+    'sheet': {'.xlsx', '.xls', '.ods', '.csv'},
+    'excel': {'.xlsx', '.xls', '.csv'},
+    'csv': {'.csv', '.tsv'},
+    'presentation': {'.pptx', '.ppt', '.odp', '.key'},
+    'slides': {'.pptx', '.ppt', '.odp'},
+    'image': {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.heic'},
+    'photo': {'.png', '.jpg', '.jpeg', '.webp', '.heic', '.raw'},
+    'picture': {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'},
+    'video': {'.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v'},
+    'audio': {'.mp3', '.flac', '.ogg', '.opus', '.m4a', '.wav', '.aac'},
+    'archive': {'.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar'},
+    'zip': {'.zip', '.tar', '.gz', '.7z'},
+    'python': {'.py'},
+    'javascript': {'.js', '.mjs', '.cjs'},
+    'json': {'.json'},
+}
+
+
+def _load_xdg_user_dirs():
+    home = os.path.expanduser('~')
+    mapping = {
+        'home': home,
+        'desktop': os.path.join(home, 'Desktop'),
+        'documents': os.path.join(home, 'Documents'),
+        'downloads': os.path.join(home, 'Downloads'),
+        'pictures': os.path.join(home, 'Pictures'),
+        'videos': os.path.join(home, 'Videos'),
+        'music': os.path.join(home, 'Music'),
+    }
+    xdg_keys = {
+        'XDG_DESKTOP_DIR': 'desktop',
+        'XDG_DOCUMENTS_DIR': 'documents',
+        'XDG_DOWNLOAD_DIR': 'downloads',
+        'XDG_PICTURES_DIR': 'pictures',
+        'XDG_VIDEOS_DIR': 'videos',
+        'XDG_MUSIC_DIR': 'music',
+    }
+    user_dirs = os.path.join(home, '.config', 'user-dirs.dirs')
+    if os.path.isfile(user_dirs):
+        try:
+            with open(user_dirs, 'r', encoding='utf-8', errors='replace') as fh:
+                for line in fh:
+                    line = line.strip()
+                    if '=' not in line or line.startswith('#'):
+                        continue
+                    k, v = line.split('=', 1)
+                    k = k.strip()
+                    if k in xdg_keys:
+                        val = v.strip().strip('"').strip("'").replace('$HOME', home)
+                        if os.path.isdir(val):
+                            mapping[xdg_keys[k]] = val
+        except Exception:
+            pass
+
+    aliases = {
+        'document': mapping['documents'],
+        'download': mapping['downloads'],
+        'picture': mapping['pictures'],
+        'video': mapping['videos'],
+    }
+    mapping.update(aliases)
+    return {k: v for k, v in mapping.items() if os.path.isdir(v)}
+
+
+def _edit_distance_small(a, b, max_dist=2):
+    if abs(len(a) - len(b)) > max_dist:
+        return max_dist + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            curr.append(val)
+            if val < row_min:
+                row_min = val
+        if row_min > max_dist:
+            return max_dist + 1
+        prev = curr
+    return prev[-1]
+
+
+def _norm_fs_text(text):
+    return re.sub(r'[^a-z0-9]+', ' ', (text or '').lower()).strip()
+
+
+def _parse_file_query(raw_query):
+    text = re.sub(r'\s+dot\s+', '.', (raw_query or '').strip(), flags=re.IGNORECASE)
+    text = re.sub(r'^(?:the|my)\s+', '', text, flags=re.IGNORECASE).strip()
+
+    ext_hints = set()
+    stem_query = text
+
+    # Explicit dotted extension (e.g. "resume.pdf", "notes.md")
+    m = re.match(r'^(.+?)\.([a-z0-9]{1,8})$', text, re.IGNORECASE)
+    if m:
+        stem_query = m.group(1).strip()
+        ext_hints.add(f'.{m.group(2).lower()}')
+    else:
+        # Optional trailing spoken type word (e.g. "resume pdf", "budget spreadsheet")
+        words = text.split()
+        if len(words) >= 2 and words[-1].lower() in _FILE_TYPE_HINTS:
+            ext_hints.update(_FILE_TYPE_HINTS[words[-1].lower()])
+            stem_query = ' '.join(words[:-1]).strip()
+
+    return text, stem_query, ext_hints
+
+
+def _score_fs_candidate(query_norm, query_compact, query_words, full_name, stem, parent_name=''):
+    name_norm = _norm_fs_text(full_name)
+    stem_norm = _norm_fs_text(stem)
+    name_compact = name_norm.replace(' ', '')
+    stem_compact = stem_norm.replace(' ', '')
+
+    if not stem_compact and not name_compact:
+        return 0.0
+
+    if stem_norm == query_norm or name_norm == query_norm or stem_compact == query_compact or name_compact == query_compact:
+        return 100.0
+
+    stem_words = stem_norm.split()
+    if query_words and stem_words:
+        # Contiguous word sequence match
+        qlen = len(query_words)
+        for idx in range(len(stem_words) - qlen + 1):
+            if stem_words[idx:idx + qlen] == query_words:
+                return 90.0 if idx == 0 else 84.0
+
+    if len(query_compact) >= 3:
+        if stem_compact.startswith(query_compact) or name_compact.startswith(query_compact):
+            return 86.0
+
+    if len(query_words) > 1 and all(w in stem_words for w in query_words):
+        return 78.0
+
+    if len(query_compact) >= 4 and (query_compact in stem_compact or query_compact in name_compact):
+        return 72.0
+
+    if parent_name and len(query_words) > 1:
+        combined_words = set(stem_words) | set(_norm_fs_text(parent_name).split())
+        if all(w in combined_words for w in query_words):
+            return 68.0
+
+    if len(query_compact) >= 5:
+        max_d = 2 if len(query_compact) >= 9 else 1
+        d = _edit_distance_small(query_compact, stem_compact, max_d)
+        if d <= max_d:
+            return 66.0 if d == 1 else 62.0
+
+    return 0.0
+
+
+def _load_recent_file_paths():
+    xbel = os.path.join(os.path.expanduser('~'), '.local', 'share', 'recently-used.xbel')
+    if not os.path.isfile(xbel):
+        return []
+    try:
+        with open(xbel, 'r', encoding='utf-8', errors='replace') as fh:
+            content = fh.read(512 * 1024)
+    except Exception:
+        return []
+
+    paths = []
+    seen = set()
+    for m in re.finditer(r'href="(file://[^"]+)"', content):
+        uri = m.group(1)
+        parsed = urllib.parse.urlparse(uri)
+        path = urllib.parse.unquote(parsed.path)
+        if path and path not in seen and os.path.isfile(path):
+            seen.add(path)
+            paths.append(path)
+    return paths
+
+
+def resolve_folder(query):
+    raw = (query or '').strip()
+    if not raw:
+        return None
+
+    cleaned = re.sub(r'^(?:the|my)\s+', '', raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\s+(?:folder|directory)$', '', cleaned, flags=re.IGNORECASE).strip()
+    if not cleaned:
+        return None
+
+    # Direct explicit path (e.g. "~/Linotch" or "/tmp")
+    expanded = os.path.expanduser(cleaned)
+    if (cleaned.startswith('/') or cleaned.startswith('~')) and os.path.isdir(expanded):
+        return {
+            'name': os.path.basename(expanded.rstrip(os.sep)) or expanded,
+            'path': expanded,
+            'uri': pathlib.Path(expanded).as_uri(),
+            'is_dir': True,
+            'score': 120.0,
+        }
+
+    xdg = _load_xdg_user_dirs()
+    norm = _norm_fs_text(cleaned)
+    compact = norm.replace(' ', '')
+    words = norm.split()
+    if not compact:
+        return None
+
+    if norm in xdg:
+        p = xdg[norm]
+        return {
+            'name': os.path.basename(p.rstrip(os.sep)) or 'Home',
+            'path': p,
+            'uri': pathlib.Path(p).as_uri(),
+            'is_dir': True,
+            'score': 115.0,
+        }
+
+    home = os.path.expanduser('~')
+    base_depth = home.rstrip(os.sep).count(os.sep)
+    best_path = None
+    best_score = 0.0
+    scanned = 0
+
+    for root, dirs, _files in os.walk(home):
+        depth = root.rstrip(os.sep).count(os.sep) - base_depth
+        # Prune hidden and noisy directories
+        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in _SKIP_WALK_DIRS]
+        parent_name = os.path.basename(root) if root != home else ''
+
+        for dname in dirs:
+            scanned += 1
+            if scanned > 4500:
+                break
+            full_path = os.path.join(root, dname)
+            score = _score_fs_candidate(norm, compact, words, dname, dname, parent_name)
+            if score > 0:
+                score -= depth * 3.0
+                if score > best_score:
+                    best_score = score
+                    best_path = full_path
+
+        if depth >= 2 or scanned > 4500:
+            dirs[:] = []
+        if scanned > 4500:
+            break
+
+    if best_path and best_score >= 62.0:
+        return {
+            'name': os.path.basename(best_path.rstrip(os.sep)) or best_path,
+            'path': best_path,
+            'uri': pathlib.Path(best_path).as_uri(),
+            'is_dir': True,
+            'score': best_score,
+        }
+    return None
+
+
+def resolve_file(query, folder_hint=None):
+    raw = (query or '').strip()
+    if not raw:
+        return None
+
+    full_q, stem_q, ext_hints = _parse_file_query(raw)
+    full_norm = _norm_fs_text(full_q)
+    stem_norm = _norm_fs_text(stem_q)
+    if not stem_norm and not full_norm:
+        return None
+
+    stem_compact = stem_norm.replace(' ', '')
+    stem_words = stem_norm.split()
+    full_compact = full_norm.replace(' ', '')
+    full_words = full_norm.split()
+
+    now = time.time()
+    best_path = None
+    best_score = 0.0
+    seen = set()
+
+    def consider(path, depth=0, is_recent=False):
+        nonlocal best_path, best_score
+        if path in seen:
+            return
+        seen.add(path)
+
+        fname = os.path.basename(path)
+        if not fname or fname.startswith('.'):
+            return
+        stem, ext = os.path.splitext(fname)
+        ext_low = ext.lower()
+        parent = os.path.basename(os.path.dirname(path))
+
+        s1 = _score_fs_candidate(stem_norm, stem_compact, stem_words, fname, stem, parent) if stem_norm else 0.0
+        s2 = _score_fs_candidate(full_norm, full_compact, full_words, fname, stem, parent) if full_norm != stem_norm else 0.0
+        score = max(s1, s2)
+        if score <= 0:
+            return
+
+        if ext_hints:
+            if ext_low in ext_hints:
+                score += 12.0
+            else:
+                score -= 10.0
+
+        if is_recent:
+            score += 8.0
+
+        try:
+            age_days = max(0.0, (now - os.path.getmtime(path)) / 86400.0)
+            if age_days <= 7.0:
+                score += 4.0 * (1.0 - age_days / 7.0)
+        except Exception:
+            pass
+
+        score -= depth * 2.5
+
+        if score > best_score:
+            best_score = score
+            best_path = path
+
+    # Determine search roots
+    search_roots = []
+    if folder_hint:
+        folder_res = resolve_folder(folder_hint)
+        if not folder_res:
+            return None
+        search_roots.append((folder_res['path'], 4))
+    else:
+        for recent_path in _load_recent_file_paths():
+            consider(recent_path, depth=0, is_recent=True)
+
+        xdg = _load_xdg_user_dirs()
+        priority_keys = ('desktop', 'documents', 'downloads', 'pictures', 'videos', 'music')
+        added_roots = set()
+        for key in priority_keys:
+            p = xdg.get(key)
+            if p and p not in added_roots:
+                added_roots.add(p)
+                search_roots.append((p, 3))
+        home = os.path.expanduser('~')
+        if os.path.isdir(home) and home not in added_roots:
+            search_roots.append((home, 2))
+
+    scanned = 0
+    max_scan = 6000
+    for root_dir, max_depth in search_roots:
+        base_depth = root_dir.rstrip(os.sep).count(os.sep)
+        for root, dirs, files in os.walk(root_dir):
+            depth = root.rstrip(os.sep).count(os.sep) - base_depth
+            dirs[:] = [d for d in dirs if not d.startswith('.') and d not in _SKIP_WALK_DIRS]
+
+            for fname in files:
+                scanned += 1
+                if scanned > max_scan:
+                    break
+                if fname.startswith('.'):
+                    continue
+                consider(os.path.join(root, fname), depth=depth, is_recent=False)
+
+            if depth >= max_depth or scanned > max_scan:
+                dirs[:] = []
+            if scanned > max_scan:
+                break
+        if scanned > max_scan:
+            break
+
+    if best_path and best_score >= 58.0:
+        return {
+            'name': os.path.basename(best_path),
+            'path': best_path,
+            'folder': os.path.basename(os.path.dirname(best_path)),
+            'uri': pathlib.Path(best_path).as_uri(),
+            'is_dir': False,
+            'score': best_score,
+        }
+    return None
+
+
+def resolve_path(query, kind='auto'):
+    raw = (query or '').strip()
+    if not raw:
+        return None
+
+    mode = (kind or 'auto').strip().lower()
+    if mode == 'folder':
+        return resolve_folder(raw)
+    if mode == 'file':
+        return resolve_file(raw)
+
+    # Auto mode: if explicit file extension or type hint is present, check files first
+    _, _, ext_hints = _parse_file_query(raw)
+    if ext_hints:
+        f_res = resolve_file(raw)
+        if f_res:
+            return f_res
+
+    folder_res = resolve_folder(raw)
+    file_res = resolve_file(raw)
+
+    if folder_res and file_res:
+        return folder_res if folder_res.get('score', 0) >= file_res.get('score', 0) else file_res
+    return folder_res or file_res
+
+
 def watch_stdin():
     try:
         for line in sys.stdin:
@@ -1659,6 +2073,53 @@ def watch_stdin():
                         emit({'type': 'song_resolved', 'id': rid, 'result': result})
 
                 threading.Thread(target=_run_resolve_song, daemon=True).start()
+                continue
+
+            if isinstance(msg, dict) and msg.get('cmd') == 'resolve_file':
+                req_id = msg.get('id')
+                query = msg.get('query') or ''
+                folder_hint = msg.get('folder') or None
+
+                def _run_resolve_file(rid=req_id, q=query, folder=folder_hint):
+                    try:
+                        result = resolve_file(q, folder_hint=folder)
+                    except Exception:
+                        result = None
+                    if not _stop_event.is_set():
+                        emit({'type': 'file_resolved', 'id': rid, 'result': result})
+
+                threading.Thread(target=_run_resolve_file, daemon=True).start()
+                continue
+
+            if isinstance(msg, dict) and msg.get('cmd') == 'resolve_folder':
+                req_id = msg.get('id')
+                query = msg.get('query') or ''
+
+                def _run_resolve_folder(rid=req_id, q=query):
+                    try:
+                        result = resolve_folder(q)
+                    except Exception:
+                        result = None
+                    if not _stop_event.is_set():
+                        emit({'type': 'folder_resolved', 'id': rid, 'result': result})
+
+                threading.Thread(target=_run_resolve_folder, daemon=True).start()
+                continue
+
+            if isinstance(msg, dict) and msg.get('cmd') == 'resolve_path':
+                req_id = msg.get('id')
+                query = msg.get('query') or ''
+                kind = msg.get('kind') or 'auto'
+
+                def _run_resolve_path(rid=req_id, q=query, k=kind):
+                    try:
+                        result = resolve_path(q, kind=k)
+                    except Exception:
+                        result = None
+                    if not _stop_event.is_set():
+                        emit({'type': 'path_resolved', 'id': rid, 'result': result})
+
+                threading.Thread(target=_run_resolve_path, daemon=True).start()
     except Exception:
         pass
     finally:

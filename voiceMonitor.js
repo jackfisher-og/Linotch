@@ -19,6 +19,9 @@ export class VoiceMonitor {
         this._reqSeq = 0;
         this._pendingSiteResolves = new Map();
         this._pendingSongResolves = new Map();
+        this._pendingFileResolves = new Map();
+        this._pendingFolderResolves = new Map();
+        this._pendingPathResolves = new Map();
     }
 
     get active() {
@@ -133,11 +136,88 @@ export class VoiceMonitor {
         }
     }
 
+    resolveFile(query, folderHint, callback) {
+        if (!this._active || this._destroyed || !this._stdinStream) {
+            callback(null);
+            return;
+        }
+
+        const id = ++this._reqSeq;
+        this._pendingFileResolves.set(id, callback);
+
+        const payload = `${JSON.stringify({
+            cmd: 'resolve_file',
+            id,
+            query,
+            folder: folderHint || null,
+        })}\n`;
+
+        try {
+            this._stdinStream.write_all(this._encoder.encode(payload), null);
+        } catch (_e) {
+            this._pendingFileResolves.delete(id);
+            callback(null);
+        }
+    }
+
+    resolveFolder(query, callback) {
+        if (!this._active || this._destroyed || !this._stdinStream) {
+            callback(null);
+            return;
+        }
+
+        const id = ++this._reqSeq;
+        this._pendingFolderResolves.set(id, callback);
+
+        const payload = `${JSON.stringify({
+            cmd: 'resolve_folder',
+            id,
+            query,
+        })}\n`;
+
+        try {
+            this._stdinStream.write_all(this._encoder.encode(payload), null);
+        } catch (_e) {
+            this._pendingFolderResolves.delete(id);
+            callback(null);
+        }
+    }
+
+    resolvePath(query, kind, callback) {
+        if (!this._active || this._destroyed || !this._stdinStream) {
+            callback(null);
+            return;
+        }
+
+        const id = ++this._reqSeq;
+        this._pendingPathResolves.set(id, callback);
+
+        const payload = `${JSON.stringify({
+            cmd: 'resolve_path',
+            id,
+            query,
+            kind: kind || 'auto',
+        })}\n`;
+
+        try {
+            this._stdinStream.write_all(this._encoder.encode(payload), null);
+        } catch (_e) {
+            this._pendingPathResolves.delete(id);
+            callback(null);
+        }
+    }
+
     _failPendingResolves() {
         if (this._pendingSiteResolves.size > 0)
             this._pendingSiteResolves.clear();
         if (this._pendingSongResolves.size > 0)
             this._pendingSongResolves.clear();
+        if (this._pendingFileResolves.size > 0)
+            this._pendingFileResolves.clear();
+        if (this._pendingFolderResolves.size > 0)
+            this._pendingFolderResolves.clear();
+        if (this._pendingPathResolves.size > 0)
+            this._pendingPathResolves.clear();
     }
 
     _spawnHelper() {
@@ -294,6 +374,30 @@ export class VoiceMonitor {
             const cb = this._pendingSongResolves.get(msg.id);
             if (cb) {
                 this._pendingSongResolves.delete(msg.id);
+                cb(msg.result ?? null);
+            }
+            break;
+        }
+        case 'file_resolved': {
+            const cb = this._pendingFileResolves.get(msg.id);
+            if (cb) {
+                this._pendingFileResolves.delete(msg.id);
+                cb(msg.result ?? null);
+            }
+            break;
+        }
+        case 'folder_resolved': {
+            const cb = this._pendingFolderResolves.get(msg.id);
+            if (cb) {
+                this._pendingFolderResolves.delete(msg.id);
+                cb(msg.result ?? null);
+            }
+            break;
+        }
+        case 'path_resolved': {
+            const cb = this._pendingPathResolves.get(msg.id);
+            if (cb) {
+                this._pendingPathResolves.delete(msg.id);
                 cb(msg.result ?? null);
             }
             break;

@@ -80,7 +80,7 @@ Press **`Super + I`** (or your custom shortcut) to expand the notch into the voi
 
 | Category | Example Commands |
 | --- | --- |
-| **Apps, Websites & Folders** | `"Open Firefox"`, `"Open VS Code"`, `"Close Firefox"` / `"Quit Spotify"`, `"Open YouTube"`, `"Open GitHub"` *(auto-resolved via bookmarks/history & live TLD lookup)*, `"Go to {website}"`, `"Visit {website}"`, `"Open Downloads"` / `"Documents"` / `"Pictures"` / `"Desktop"` / `"Music"` / `"Videos"` / `"Home"` |
+| **Apps, Files, Folders & Websites** | `"Open Firefox"`, `"Open VS Code"`, `"Close Firefox"` / `"Quit Spotify"`, `"Open file resume"`, `"Open resume in Documents"`, `"Open notes dot md"`, `"Open Linotch in VS Code"`, `"Open photo with GIMP"`, `"Open Downloads"` / `"Documents"` / `"{name} folder"`, `"Open Downloads in terminal"` / `"Open terminal in Linotch"`, `"Open YouTube"`, `"Open GitHub"` *(auto-resolved via bookmarks/history & live TLD lookup)*, `"Go to {website}"`, `"Visit {website}"` |
 | **Web Search** | `"Search {query}"`, `"Google {query}"`, `"DuckDuckGo {query}"`, `"Look up {query}"` |
 | **Music & Media Controls** | `"Play Bohemian Rhapsody on Spotify"`, `"Play Blinding Lights on YouTube Music"`, `"Play {song} on Tidal / Apple Music / Deezer / SoundCloud / YouTube / VLC"`, `"Play {song}"` *(uses running or installed music app)*, `"Play"` / `"Resume"`, `"Pause"` / `"Stop music"`, `"Play pause"`, `"Next track"` / `"Skip"`, `"Previous track"`, `"Switch player"` |
 | **Volume & Microphone** | `"Volume up"`, `"Volume down"`, `"Set volume to 50"`, `"Mute"`, `"Unmute"`, `"Mute mic"`, `"Unmute mic"` |

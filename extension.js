@@ -4950,6 +4950,27 @@ export default class LinotchExtension extends Extension {
                 }
                 this._voiceMonitor.resolveSong(query, platform, cb);
             },
+            resolveFile: (query, folderHint, cb) => {
+                if (!this._voiceMonitor) {
+                    cb(null);
+                    return;
+                }
+                this._voiceMonitor.resolveFile(query, folderHint, cb);
+            },
+            resolveFolder: (query, cb) => {
+                if (!this._voiceMonitor) {
+                    cb(null);
+                    return;
+                }
+                this._voiceMonitor.resolveFolder(query, cb);
+            },
+            resolvePath: (query, kind, cb) => {
+                if (!this._voiceMonitor) {
+                    cb(null);
+                    return;
+                }
+                this._voiceMonitor.resolvePath(query, kind, cb);
+            },
             isSpotlightActive: () => Boolean(this._getMascotSpotlightInstance()),
             startVoiceTimer: seconds => this._startVoiceTimer(seconds),
             cancelVoiceTimer: () => this._cancelVoiceTimer(),

@@ -68,6 +68,90 @@ const SPECIAL_FOLDERS = {
     'home': 'HOME',
 };
 
+const LOCAL_FILE_EXTENSIONS = new Set([
+    'pdf', 'txt', 'md', 'markdown', 'rtf', 'log', 'doc', 'docx', 'odt',
+    'xls', 'xlsx', 'ods', 'csv', 'tsv', 'ppt', 'pptx', 'odp',
+    'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'heic',
+    'mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v',
+    'mp3', 'flac', 'ogg', 'opus', 'm4a', 'wav', 'aac',
+    'zip', 'tar', 'gz', 'bz2', 'xz', '7z', 'rar',
+    'py', 'js', 'ts', 'jsx', 'tsx', 'json', 'yaml', 'yml', 'toml',
+    'xml', 'html', 'css', 'c', 'cpp', 'h', 'rs', 'go', 'java', 'sh', 'sql',
+]);
+
+const TERMINAL_CANDIDATES = [
+    {
+        bin: 'ptyxis',
+        desktopIds: ['org.gnome.Ptyxis.desktop', 'app.devsuite.Ptyxis.desktop'],
+        args: dir => ['--new-window', '-d', dir],
+    },
+    {
+        bin: 'kgx',
+        desktopIds: ['org.gnome.Console.desktop'],
+        args: dir => [`--working-directory=${dir}`],
+    },
+    {
+        bin: 'gnome-terminal',
+        desktopIds: ['org.gnome.Terminal.desktop'],
+        args: dir => [`--working-directory=${dir}`],
+    },
+    {
+        bin: 'ghostty',
+        desktopIds: ['com.mitchellh.ghostty.desktop'],
+        args: dir => [`--working-directory=${dir}`],
+    },
+    {
+        bin: 'kitty',
+        desktopIds: ['kitty.desktop'],
+        args: dir => ['--directory', dir],
+    },
+    {
+        bin: 'alacritty',
+        desktopIds: ['Alacritty.desktop', 'org.alacritty.Alacritty.desktop'],
+        args: dir => ['--working-directory', dir],
+    },
+    {
+        bin: 'wezterm',
+        desktopIds: ['org.wezfurlong.wezterm.desktop'],
+        args: dir => ['start', '--cwd', dir],
+    },
+    {
+        bin: 'blackbox',
+        desktopIds: ['com.raggesilver.BlackBox.desktop'],
+        args: dir => ['--working-directory', dir],
+    },
+    {
+        bin: 'tilix',
+        desktopIds: ['com.gexperts.Tilix.desktop'],
+        args: dir => [`--working-directory=${dir}`],
+    },
+    {
+        bin: 'foot',
+        desktopIds: ['foot.desktop'],
+        args: dir => ['-D', dir],
+    },
+    {
+        bin: 'konsole',
+        desktopIds: ['org.kde.konsole.desktop'],
+        args: dir => ['--workdir', dir],
+    },
+    {
+        bin: 'xfce4-terminal',
+        desktopIds: ['xfce4-terminal.desktop'],
+        args: dir => [`--working-directory=${dir}`],
+    },
+    {
+        bin: 'terminator',
+        desktopIds: ['terminator.desktop'],
+        args: dir => [`--working-directory=${dir}`],
+    },
+    {
+        bin: 'x-terminal-emulator',
+        desktopIds: [],
+        args: () => [],
+    },
+];
+
 const NUMBER_WORDS = {
     zero: 0,
     oh: 0,
@@ -943,6 +1027,292 @@ export function launchUri(uri) {
     } catch (_e) {
         return false;
     }
+}
+
+function hasLocalFileExtension(text) {
+    if (!text)
+        return false;
+    const normalized = text.replace(/\s+dot\s+/gi, '.').trim();
+    const m = normalized.match(/\.([a-z0-9]{1,8})$/i);
+    return Boolean(m && LOCAL_FILE_EXTENSIONS.has(m[1].toLowerCase()));
+}
+
+function getConfiguredDefaultTerminalExec() {
+    try {
+        const schemaSource = Gio.SettingsSchemaSource.get_default();
+        if (!schemaSource?.lookup('org.gnome.desktop.default-applications.terminal', true))
+            return '';
+        const settings = new Gio.Settings({
+            schema_id: 'org.gnome.desktop.default-applications.terminal',
+        });
+        const execVal = (settings.get_string('exec') ?? '').trim();
+        return execVal.split(/\s+/)[0] ?? '';
+    } catch (_e) {
+        return '';
+    }
+}
+
+function spawnTerminalCommand(argv, dirPath) {
+    try {
+        const launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE);
+        if (dirPath)
+            launcher.set_cwd(dirPath);
+        launcher.spawnv(argv);
+        return true;
+    } catch (_e) {
+        return false;
+    }
+}
+
+function tryLaunchTerminalCandidate(candidate, dirPath) {
+    const binPath = GLib.find_program_in_path(candidate.bin);
+    if (binPath) {
+        if (spawnTerminalCommand([binPath, ...candidate.args(dirPath)], dirPath))
+            return true;
+    }
+
+    // Check if installed as a Flatpak desktop app
+    const flatpakBin = GLib.find_program_in_path('flatpak');
+    if (flatpakBin && candidate.desktopIds.length > 0) {
+        const appSystem = Shell.AppSystem.get_default();
+        for (const id of candidate.desktopIds) {
+            const shellApp = appSystem?.lookup_app(id);
+            const appInfo = shellApp?.get_app_info?.();
+            const cmdline = appInfo?.get_commandline?.() ?? '';
+            if (cmdline.includes('flatpak')) {
+                const flatpakId = id.replace(/\.desktop$/i, '');
+                if (spawnTerminalCommand([flatpakBin, 'run', flatpakId, ...candidate.args(dirPath)], dirPath))
+                    return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+const FOLDER_CAPABLE_APP_TOKENS = new Set([
+    'code', 'codium', 'cursor', 'zed', 'subl', 'sublime', 'sublime_text',
+    'antigravity', 'windsurf', 'fleet', 'idea', 'pycharm', 'webstorm',
+    'clion', 'goland', 'rustrover', 'phpstorm', 'rider', 'studio',
+    'nautilus', 'dolphin', 'thunar', 'nemo', 'pcmanfm', 'caja',
+    'kate', 'neovide', 'emacs', 'gvim', 'vim', 'nvim', 'gitkraken',
+]);
+
+function getFileMimeType(filePath) {
+    try {
+        const gfile = Gio.File.new_for_path(filePath);
+        const info = gfile.query_info(
+            'standard::content-type,standard::fast-content-type',
+            Gio.FileQueryInfoFlags.NONE,
+            null
+        );
+        return (
+            info.get_content_type() ||
+            info.get_attribute_string('standard::fast-content-type') ||
+            null
+        );
+    } catch (_e) {
+        return null;
+    }
+}
+
+function mimeMatchesSupportedList(mimeType, supportedTypes) {
+    if (!mimeType || !Array.isArray(supportedTypes) || supportedTypes.length === 0)
+        return false;
+
+    const lowerMime = mimeType.toLowerCase();
+    for (const rawType of supportedTypes) {
+        if (!rawType)
+            continue;
+        const sup = rawType.toLowerCase().trim();
+        if (sup === lowerMime || sup === '*/*' || sup === 'application/octet-stream')
+            return true;
+        if (sup.endsWith('/*') && lowerMime.startsWith(sup.slice(0, -1)))
+            return true;
+        try {
+            if (Gio.content_type_is_a(mimeType, sup))
+                return true;
+        } catch (_e) {
+            // Ignore malformed content type
+        }
+    }
+    return false;
+}
+
+function findTerminalCandidateForApp(appInfo) {
+    if (!appInfo)
+        return null;
+    const id = (appInfo.get_id?.() ?? '').toLowerCase();
+    const execTok = extractExecToken(appInfo, id);
+    for (const candidate of TERMINAL_CANDIDATES) {
+        if (
+            candidate.bin === execTok ||
+            candidate.desktopIds.some(did => did.toLowerCase() === id)
+        ) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
+function isKnownFolderCapableApp(appInfo) {
+    if (!appInfo)
+        return false;
+    const id = (appInfo.get_id?.() ?? '').toLowerCase();
+    const execTok = extractExecToken(appInfo, id);
+    if (execTok && FOLDER_CAPABLE_APP_TOKENS.has(execTok))
+        return true;
+    for (const tok of extractIdTokens(id)) {
+        if (FOLDER_CAPABLE_APP_TOKENS.has(tok.replace(/\s+/g, '')))
+            return true;
+    }
+    const cats = (typeof appInfo.get_categories === 'function' ? appInfo.get_categories() : '') ?? '';
+    return /\b(?:FileManager|TerminalEmulator)\b/i.test(cats);
+}
+
+function isAppCompatibleWithPath(appInfo, filePath, isDir) {
+    if (!appInfo || !filePath)
+        return false;
+
+    try {
+        if (!Gio.File.new_for_path(filePath).query_exists(null))
+            return false;
+    } catch (_e) {
+        return false;
+    }
+
+    if (isDir && findTerminalCandidateForApp(appInfo))
+        return true;
+
+    const supportsFiles = Boolean(appInfo.supports_files?.());
+    const supportsUris = Boolean(appInfo.supports_uris?.());
+    if (!supportsFiles && !supportsUris)
+        return false;
+
+    const supportedTypes =
+        typeof appInfo.get_supported_types === 'function'
+            ? (appInfo.get_supported_types() ?? [])
+            : [];
+    const cats =
+        (typeof appInfo.get_categories === 'function' ? appInfo.get_categories() : '') ?? '';
+
+    if (isDir) {
+        if (mimeMatchesSupportedList('inode/directory', supportedTypes))
+            return true;
+        if (isKnownFolderCapableApp(appInfo))
+            return true;
+        return supportedTypes.length === 0;
+    }
+
+    const mimeType = getFileMimeType(filePath);
+    if (!mimeType || supportedTypes.length === 0)
+        return true;
+
+    if (mimeMatchesSupportedList(mimeType, supportedTypes))
+        return true;
+
+    // Web browsers natively view PDFs, images, text, audio, and video even if omitted from MimeType=
+    if (/\bWebBrowser\b/i.test(cats)) {
+        if (
+            mimeType.startsWith('text/') ||
+            mimeType.startsWith('image/') ||
+            mimeType.startsWith('video/') ||
+            mimeType.startsWith('audio/') ||
+            mimeType === 'application/pdf' ||
+            mimeType === 'application/json' ||
+            mimeType === 'application/xml' ||
+            mimeType === 'application/xhtml+xml'
+        ) {
+            return true;
+        }
+    }
+
+    // Code editors & IDEs open text/code files broadly
+    if (/\b(?:IDE|TextEditor|Development)\b/i.test(cats)) {
+        try {
+            if (
+                mimeType.startsWith('text/') ||
+                Gio.content_type_is_a(mimeType, 'text/plain')
+            ) {
+                return true;
+            }
+        } catch (_e) {
+            // Ignore
+        }
+    }
+
+    return false;
+}
+
+export function openPathInApp(appInfo, filePath, isDir) {
+    if (!appInfo || !filePath)
+        return false;
+
+    const gfile = Gio.File.new_for_path(filePath);
+    if (!gfile.query_exists(null))
+        return false;
+
+    if (isDir) {
+        const termCandidate = findTerminalCandidateForApp(appInfo);
+        if (termCandidate && tryLaunchTerminalCandidate(termCandidate, filePath))
+            return true;
+    }
+
+    if (!isAppCompatibleWithPath(appInfo, filePath, isDir))
+        return false;
+
+    try {
+        const context = global.create_app_launch_context(0, -1);
+        if (appInfo.supports_files?.())
+            return Boolean(appInfo.launch([gfile], context));
+        if (appInfo.supports_uris?.())
+            return Boolean(appInfo.launch_uris([gfile.get_uri()], context));
+    } catch (_e) {
+        return false;
+    }
+
+    return false;
+}
+
+export function openFolderInTerminal(dirPath) {
+    if (!dirPath)
+        return false;
+
+    const configuredExec = getConfiguredDefaultTerminalExec();
+    const configuredBase = configuredExec
+        ? configuredExec.split('/').pop().toLowerCase()
+        : '';
+
+    // 1. Honor GNOME's configured default terminal first (unless it's the generic wrapper)
+    if (configuredBase && configuredBase !== 'x-terminal-emulator') {
+        const matched = TERMINAL_CANDIDATES.find(c => c.bin === configuredBase);
+        if (matched && tryLaunchTerminalCandidate(matched, dirPath))
+            return true;
+    }
+
+    // 2. Prefer installed desktop terminal apps in priority order
+    const appSystem = Shell.AppSystem.get_default();
+    for (const candidate of TERMINAL_CANDIDATES) {
+        if (candidate.desktopIds.some(id => Boolean(appSystem?.lookup_app(id)))) {
+            if (tryLaunchTerminalCandidate(candidate, dirPath))
+                return true;
+        }
+    }
+
+    // 3. Fallback: first available terminal binary in PATH
+    for (const candidate of TERMINAL_CANDIDATES) {
+        if (tryLaunchTerminalCandidate(candidate, dirPath))
+            return true;
+    }
+
+    // 4. Custom configured terminal binary not in our known list
+    if (configuredExec) {
+        const customPath = GLib.find_program_in_path(configuredExec);
+        if (customPath && spawnTerminalCommand([customPath], dirPath))
+            return true;
+    }
+
+    return false;
 }
 
 // --- Music Streaming Apps & Playback Helpers ---
@@ -1907,6 +2277,103 @@ export function parseVoiceCommand(transcript, wakeWord = 'assistant') {
         }
     }
 
+    // 15c. Open Folder in Terminal ("Open Downloads in terminal", "Open terminal in Linotch")
+    const openInTermMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?(?:(?:folder|directory)\s+)?(.+?)(?:\s+(?:folder|directory))?\s+(?:in|inside|with)\s+(?:the\s+|a\s+)?terminal$/i
+    );
+    if (openInTermMatch) {
+        const target = openInTermMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (target && normalizeAppText(target).length > 0)
+            return {type: 'open_terminal_folder', target};
+    }
+
+    const termInFolderMatch = cleaned.match(
+        /^(?:(?:open(?:\s+up)?|launch)\s+)?(?:a\s+|the\s+)?terminal\s+(?:in|at|inside|for|to)\s+(?:(?:the|my)\s+)?(?:(?:folder|directory)\s+)?(.+?)(?:\s+(?:folder|directory))?$/i
+    );
+    if (termInFolderMatch) {
+        const target = termInFolderMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (target && normalizeAppText(target).length > 0)
+            return {type: 'open_terminal_folder', target};
+    }
+
+    // 15d. Open Local File in Known Folder ("Open file resume in Documents", "Open resume in Downloads")
+    const explicitFileInKnownFolderMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?file\s+(.+?)\s+(?:in|from)\s+(?:(?:the|my)\s+)?(downloads?|documents?|desktop|pictures?|videos?|music|home)(?:\s+(?:folder|directory))?$/i
+    );
+    if (explicitFileInKnownFolderMatch) {
+        const query = explicitFileInKnownFolderMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        const folder = explicitFileInKnownFolderMatch[2].trim();
+        if (query && folder)
+            return {type: 'open_file', query, folder};
+    }
+
+    const fileInKnownFolderMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?(.+?)(?:\s+file)?\s+(?:in|from)\s+(?:(?:the|my)\s+)?(downloads?|documents?|desktop|pictures?|videos?|music|home)(?:\s+(?:folder|directory))?$/i
+    );
+    if (fileInKnownFolderMatch) {
+        const query = fileInKnownFolderMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        const folder = fileInKnownFolderMatch[2].trim();
+        if (query && folder)
+            return {type: 'open_file', query, folder};
+    }
+
+    // 15e. Open File or Folder in Specific App ("Open Linotch in VS Code", "Open resume with Firefox")
+    const openFolderInAppMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?(?:(?:folder|directory)\s+(.+?)|(.+?)\s+(?:folder|directory))\s+(in|with|using)\s+(?:the\s+)?(.+)$/i
+    );
+    if (openFolderInAppMatch) {
+        const target = (openFolderInAppMatch[1] || openFolderInAppMatch[2] || '')
+            .replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '')
+            .trim();
+        const preposition = openFolderInAppMatch[3].toLowerCase();
+        const app = openFolderInAppMatch[4].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (target && app)
+            return {type: 'open_in_app', target, app, kind: 'folder', preposition};
+    }
+
+    const openFileInAppMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?(?:file\s+(.+?)|(.+?)\s+file)\s+(in|with|using)\s+(?:the\s+)?(.+)$/i
+    );
+    if (openFileInAppMatch) {
+        const target = (openFileInAppMatch[1] || openFileInAppMatch[2] || '')
+            .replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '')
+            .trim();
+        const preposition = openFileInAppMatch[3].toLowerCase();
+        const app = openFileInAppMatch[4].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (target && app)
+            return {type: 'open_in_app', target, app, kind: 'file', preposition};
+    }
+
+    const openGenericInAppMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?(.+?)\s+(in|with|using)\s+(?:the\s+)?(.+)$/i
+    );
+    if (openGenericInAppMatch) {
+        const target = openGenericInAppMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        const preposition = openGenericInAppMatch[2].toLowerCase();
+        const app = openGenericInAppMatch[3].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (target && app)
+            return {type: 'open_in_app', target, app, kind: 'auto', preposition};
+    }
+
+    // 15f. Open Local File ("Open file resume", "Open budget file")
+    const explicitFileMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?file\s+(.+)$/i
+    );
+    if (explicitFileMatch) {
+        const query = explicitFileMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (query && !/^(?:manager|explorer)$/i.test(query))
+            return {type: 'open_file', query, folder: null};
+    }
+
+    const trailingFileMatch = cleaned.match(
+        /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?(.+?)\s+file$/i
+    );
+    if (trailingFileMatch) {
+        const query = trailingFileMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (query)
+            return {type: 'open_file', query, folder: null};
+    }
+
     // 16. Open App / Folder / Website ("Open Firefox", "Open Downloads", "Open YouTube")
     const openMatch = cleaned.match(/^(?:open(?:\s+up)?|launch)[,:\s]+(.+)$/i);
     if (openMatch) {
@@ -2059,11 +2526,229 @@ export function executeVoiceCommand(cmd, ctx) {
         return;
     }
 
+    case 'open_terminal_folder': {
+        const launchTermForDir = (dirPath, displayName) => {
+            const ok = openFolderInTerminal(dirPath);
+            if (ok) {
+                ctx.showToast({
+                    iconName: 'utilities-terminal-symbolic',
+                    label: 'Terminal',
+                    value: displayName,
+                    color: '#30d158',
+                });
+            } else {
+                ctx.showToast({
+                    iconName: 'utilities-terminal-symbolic',
+                    label: 'Terminal',
+                    value: 'Not found',
+                    color: '#ff453a',
+                });
+            }
+        };
+
+        const special = findSpecialFolder(cmd.target);
+        if (special) {
+            const dirPath = Gio.File.new_for_uri(special.uri).get_path();
+            if (dirPath) {
+                const label = GLib.path_get_basename(dirPath) || special.name;
+                ctx.closeSpotlight(() => launchTermForDir(dirPath, label));
+                return;
+            }
+        }
+
+        if (!ctx.resolveFolder) {
+            ctx.showSpotlightStatus('Folder not found');
+            return;
+        }
+
+        ctx.showSpotlightStatus('Finding folder…');
+        ctx.resolveFolder(cmd.target, resolved => {
+            if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                return;
+            if (resolved?.path)
+                ctx.closeSpotlight(() => launchTermForDir(resolved.path, resolved.name || cmd.target));
+            else
+                ctx.showSpotlightStatus('Folder not found');
+        });
+        return;
+    }
+
+    case 'open_in_app': {
+        const appInfo = findInstalledApp(cmd.app);
+        if (!appInfo) {
+            // If user said "Open {file} in {subfolder}" (e.g. "Open README in Linotch"),
+            // check if cmd.app is actually a user folder containing that file
+            if (cmd.preposition === 'in' && cmd.kind !== 'folder' && ctx.resolveFile) {
+                ctx.showSpotlightStatus('Finding file…');
+                ctx.resolveFile(cmd.target, cmd.app, resolved => {
+                    if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                        return;
+                    if (resolved?.uri) {
+                        const shortName = resolved.name.length > 26
+                            ? `${resolved.name.slice(0, 25)}…`
+                            : resolved.name;
+                        ctx.closeSpotlight(() => {
+                            launchUri(resolved.uri);
+                            ctx.showToast({
+                                iconName: 'text-x-generic-symbolic',
+                                label: 'File',
+                                value: shortName,
+                                color: '#3b9eff',
+                            });
+                        });
+                    } else {
+                        ctx.showSpotlightStatus('Unsupported file or app');
+                    }
+                });
+                return;
+            }
+
+            ctx.showSpotlightStatus('Unsupported file or app');
+            return;
+        }
+
+        const openResolved = resolved => {
+            if (!resolved?.path) {
+                ctx.showSpotlightStatus('Unsupported file or app');
+                return;
+            }
+
+            const isDir = Boolean(resolved.is_dir);
+            if (!isAppCompatibleWithPath(appInfo, resolved.path, isDir)) {
+                ctx.showSpotlightStatus('Unsupported file or app');
+                return;
+            }
+
+            const appName = appInfo.get_name?.() || cmd.app;
+            const shortName = resolved.name.length > 24
+                ? `${resolved.name.slice(0, 23)}…`
+                : resolved.name;
+
+            ctx.closeSpotlight(() => {
+                const ok = openPathInApp(appInfo, resolved.path, isDir);
+                if (ok) {
+                    ctx.showToast({
+                        iconName: isDir ? 'folder-symbolic' : 'text-x-generic-symbolic',
+                        label: appName,
+                        value: shortName,
+                        color: '#3b9eff',
+                    });
+                } else {
+                    ctx.showToast({
+                        iconName: 'dialog-error-symbolic',
+                        label: appName,
+                        value: 'Unsupported',
+                        color: '#ff453a',
+                    });
+                }
+            });
+        };
+
+        // Fast path for special XDG folders ("Open Downloads in VS Code")
+        if (cmd.kind !== 'file') {
+            const special = findSpecialFolder(cmd.target);
+            if (special) {
+                const dirPath = Gio.File.new_for_uri(special.uri).get_path();
+                if (dirPath) {
+                    openResolved({
+                        name: GLib.path_get_basename(dirPath) || special.name,
+                        path: dirPath,
+                        uri: special.uri,
+                        is_dir: true,
+                    });
+                    return;
+                }
+            }
+        }
+
+        if (!ctx.resolvePath) {
+            ctx.showSpotlightStatus('Unsupported file or app');
+            return;
+        }
+
+        ctx.showSpotlightStatus(`Opening in ${appInfo.get_name?.() || cmd.app}…`);
+        ctx.resolvePath(cmd.target, cmd.kind, resolved => {
+            if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                return;
+            openResolved(resolved);
+        });
+        return;
+    }
+
+    case 'open_file': {
+        if (!ctx.resolveFile) {
+            ctx.showSpotlightStatus('File search unavailable');
+            return;
+        }
+
+        ctx.showSpotlightStatus('Finding file…');
+        ctx.resolveFile(cmd.query, cmd.folder, resolved => {
+            if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                return;
+            if (resolved?.uri) {
+                const shortName = resolved.name.length > 26
+                    ? `${resolved.name.slice(0, 25)}…`
+                    : resolved.name;
+                ctx.closeSpotlight(() => {
+                    launchUri(resolved.uri);
+                    ctx.showToast({
+                        iconName: 'text-x-generic-symbolic',
+                        label: 'File',
+                        value: shortName,
+                        color: '#3b9eff',
+                    });
+                });
+            } else {
+                ctx.showSpotlightStatus('File not found');
+            }
+        });
+        return;
+    }
+
     case 'open': {
         const wantsFolderExplicitly = /\b(?:folder|directory)\b/i.test(cmd.target);
         const folder = findSpecialFolder(cmd.target);
         if (folder && (wantsFolderExplicitly || folder.name !== 'music')) {
             ctx.closeSpotlight(() => launchUri(folder.uri));
+            return;
+        }
+
+        if (wantsFolderExplicitly && ctx.resolveFolder) {
+            ctx.showSpotlightStatus('Finding folder…');
+            ctx.resolveFolder(cmd.target, resolved => {
+                if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                    return;
+                if (resolved?.uri)
+                    ctx.closeSpotlight(() => launchUri(resolved.uri));
+                else
+                    ctx.showSpotlightStatus('Folder not found');
+            });
+            return;
+        }
+
+        // Explicit local file extension (e.g. "Open resume.pdf", "Open notes dot md")
+        if (hasLocalFileExtension(cmd.target) && ctx.resolveFile) {
+            ctx.showSpotlightStatus('Finding file…');
+            ctx.resolveFile(cmd.target, null, resolved => {
+                if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                    return;
+                if (resolved?.uri) {
+                    const shortName = resolved.name.length > 26
+                        ? `${resolved.name.slice(0, 25)}…`
+                        : resolved.name;
+                    ctx.closeSpotlight(() => {
+                        launchUri(resolved.uri);
+                        ctx.showToast({
+                            iconName: 'text-x-generic-symbolic',
+                            label: 'File',
+                            value: shortName,
+                            color: '#3b9eff',
+                        });
+                    });
+                } else {
+                    ctx.showSpotlightStatus('File not found');
+                }
+            });
             return;
         }
 
@@ -2079,12 +2764,39 @@ export function executeVoiceCommand(cmd, ctx) {
             return;
         }
 
-        // 3. Websites (explicit domains, browser bookmarks/history, or live TLD probe)
+        // 3. Websites (explicit domains, browser bookmarks/history, or live TLD probe),
+        //    with automatic fallback to local files if no site matches
         ctx.resolveSite(cmd.target, false, url => {
-            if (url)
+            if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                return;
+            if (url) {
                 ctx.closeSpotlight(() => launchUri(url));
-            else
+                return;
+            }
+            if (ctx.resolveFile) {
+                ctx.resolveFile(cmd.target, null, resolved => {
+                    if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                        return;
+                    if (resolved?.uri) {
+                        const shortName = resolved.name.length > 26
+                            ? `${resolved.name.slice(0, 25)}…`
+                            : resolved.name;
+                        ctx.closeSpotlight(() => {
+                            launchUri(resolved.uri);
+                            ctx.showToast({
+                                iconName: 'text-x-generic-symbolic',
+                                label: 'File',
+                                value: shortName,
+                                color: '#3b9eff',
+                            });
+                        });
+                    } else {
+                        ctx.showSpotlightStatus('App is unavailable');
+                    }
+                });
+            } else {
                 ctx.showSpotlightStatus('App is unavailable');
+            }
         });
         return;
     }
