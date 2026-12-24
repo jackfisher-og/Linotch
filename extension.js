@@ -108,6 +108,25 @@ const MASCOT_SHAPES = new Set([
     'tooth',
 ]);
 
+const MASCOT_COLOR_MAP = {
+    white: [1.0, 1.0, 1.0],
+    blue: [0.58, 0.82, 1.0],
+    purple: [0.80, 0.66, 1.0],
+    mint: [0.56, 0.96, 0.78],
+    amber: [1.0, 0.85, 0.48],
+    rose: [1.0, 0.68, 0.78],
+    cyan: [0.54, 0.94, 1.0],
+};
+
+const GLOW_COLOR_MAP = {
+    blue: {base: [0.24, 0.65, 1.0], voice: [0.74, 0.34, 1.0]},
+    purple: {base: [0.70, 0.34, 1.0], voice: [0.24, 0.86, 1.0]},
+    emerald: {base: [0.18, 0.82, 0.48], voice: [0.24, 0.78, 1.0]},
+    amber: {base: [1.0, 0.64, 0.14], voice: [1.0, 0.34, 0.56]},
+    rose: {base: [1.0, 0.34, 0.54], voice: [0.70, 0.34, 1.0]},
+    cyan: {base: [0.16, 0.82, 0.96], voice: [0.74, 0.36, 1.0]},
+};
+
 function formatOrdinal(day) {
     const mod100 = day % 100;
     if (mod100 >= 11 && mod100 <= 13)
@@ -409,6 +428,8 @@ class NotchInstance {
         this._shape = extension._notchShape ?? SHAPE_MACOS;
         this._idleWidthKey = extension._idleWidthKey ?? 'default';
         this._mascotShape = extension._mascotShape ?? 'rectangle';
+        this._mascotColor = extension._mascotColor ?? 'white';
+        this._assistantGlowColor = extension._assistantGlowColor ?? 'blue';
         this._use12HourTime = Boolean(extension._use12HourTime);
         this._glassBackdrop = null;
         this._bgClone = null;
@@ -866,6 +887,17 @@ class NotchInstance {
     setMascotShape(shape) {
         this._mascotShape = MASCOT_SHAPES.has(shape) ? shape : 'rectangle';
         this._mascot?.queue_repaint();
+        this._spotlightMascot?.queue_repaint();
+    }
+
+    setMascotColor(color) {
+        this._mascotColor = MASCOT_COLOR_MAP[color] ? color : 'white';
+        this._mascot?.queue_repaint();
+        this._spotlightMascot?.queue_repaint();
+    }
+
+    setAssistantGlowColor(color) {
+        this._assistantGlowColor = GLOW_COLOR_MAP[color] ? color : 'blue';
         this._spotlightMascot?.queue_repaint();
     }
 
@@ -1639,8 +1671,14 @@ class NotchInstance {
         }
 
         if (glow) {
+            const palette = GLOW_COLOR_MAP[this._assistantGlowColor] ?? GLOW_COLOR_MAP.blue;
+            const [br, bg, bb] = palette.base;
+            const [vr, vg, vb] = palette.voice;
             const t = Math.max(0, Math.min(1, purpleTint));
             const mix = (a, b) => a + (b - a) * t;
+            const crR = mix(br, vr);
+            const crG = mix(bg, vg);
+            const crB = mix(bb, vb);
             const glowRadius = Math.min(width * 0.45, height * 0.47);
             const glowCy = cy + (shape === 'cloud' ? -1.5 * s : 0);
 
@@ -1653,34 +1691,10 @@ class NotchInstance {
                     glowCy,
                     glowRadius
                 );
-                grad.addColorStopRGBA(
-                    0.0,
-                    mix(0.24, 0.74),
-                    mix(0.65, 0.34),
-                    mix(1.0, 1.0),
-                    0.48 * glowIntensity
-                );
-                grad.addColorStopRGBA(
-                    0.38,
-                    mix(0.14, 0.62),
-                    mix(0.52, 0.24),
-                    mix(1.0, 0.98),
-                    0.26 * glowIntensity
-                );
-                grad.addColorStopRGBA(
-                    0.72,
-                    mix(0.06, 0.48),
-                    mix(0.36, 0.14),
-                    mix(0.96, 0.90),
-                    0.08 * glowIntensity
-                );
-                grad.addColorStopRGBA(
-                    1.0,
-                    mix(0.04, 0.38),
-                    mix(0.28, 0.10),
-                    mix(0.92, 0.84),
-                    0.0
-                );
+                grad.addColorStopRGBA(0.0, crR, crG, crB, 0.48 * glowIntensity);
+                grad.addColorStopRGBA(0.38, crR * 0.84, crG * 0.84, crB * 0.96, 0.26 * glowIntensity);
+                grad.addColorStopRGBA(0.72, crR * 0.62, crG * 0.62, crB * 0.88, 0.08 * glowIntensity);
+                grad.addColorStopRGBA(1.0, crR * 0.48, crG * 0.48, crB * 0.82, 0.0);
 
                 cr.save();
                 if (shape === 'rectangle' || shape === 'cloud') {
@@ -1695,31 +1709,32 @@ class NotchInstance {
                 cr.restore();
             }
 
-            // Layered shape-conforming outer halo (tints from blue toward purple on voice)
+            // Layered shape-conforming outer halo
             const haloLayers = [
-                {width: 28, r: [0.10, 0.58], g: [0.48, 0.20], b: [1.0, 0.98], a: 0.055},
-                {width: 21, r: [0.14, 0.64], g: [0.54, 0.25], b: [1.0, 1.0], a: 0.08},
-                {width: 15, r: [0.20, 0.70], g: [0.60, 0.30], b: [1.0, 1.0], a: 0.12},
-                {width: 10, r: [0.27, 0.76], g: [0.67, 0.38], b: [1.0, 1.0], a: 0.18},
-                {width: 6, r: [0.38, 0.83], g: [0.75, 0.48], b: [1.0, 1.0], a: 0.28},
-                {width: 3, r: [0.55, 0.90], g: [0.85, 0.64], b: [1.0, 1.0], a: 0.45},
+                {width: 28, lift: 0.0, a: 0.055},
+                {width: 21, lift: 0.08, a: 0.08},
+                {width: 15, lift: 0.16, a: 0.12},
+                {width: 10, lift: 0.26, a: 0.18},
+                {width: 6, lift: 0.38, a: 0.28},
+                {width: 3, lift: 0.54, a: 0.45},
             ];
             cr.setLineCap(Cairo.LineCap.ROUND);
             cr.setLineJoin(Cairo.LineJoin.ROUND);
             for (const layer of haloLayers) {
                 cr.setLineWidth(layer.width * baseScale);
                 cr.setSourceRGBA(
-                    mix(layer.r[0], layer.r[1]),
-                    mix(layer.g[0], layer.g[1]),
-                    mix(layer.b[0], layer.b[1]),
+                    crR + (1 - crR) * layer.lift,
+                    crG + (1 - crG) * layer.lift,
+                    crB + (1 - crB) * layer.lift,
                     layer.a * glowIntensity
                 );
                 paintShape(c => c.stroke());
             }
         }
 
-        // Crisp white mascot body on top of glow
-        cr.setSourceRGBA(1, 1, 1, glow ? 0.99 : 0.96);
+        // Mascot body on top of glow (uses selected mascot colour)
+        const [mr, mg, mb] = MASCOT_COLOR_MAP[this._mascotColor] ?? MASCOT_COLOR_MAP.white;
+        cr.setSourceRGBA(mr, mg, mb, glow ? 0.99 : 0.96);
         paintShape(c => c.fill());
 
         // Two crisp black rectangular eyes that smoothly track the cursor (or wink on command)
@@ -4364,8 +4379,11 @@ export default class LinotchExtension extends Extension {
         this._notchShape = this._settings.get_string('notch-shape') || SHAPE_MACOS;
         this._idleWidthKey = this._settings.get_string('idle-width') || 'default';
         this._mascotShape = this._settings.get_string('mascot-shape') || 'rectangle';
+        this._mascotColor = this._settings.get_string('mascot-color') || 'white';
+        this._assistantGlowColor = this._settings.get_string('assistant-glow-color') || 'blue';
         this._use12HourTime = this._settings.get_boolean('use-12-hour-time');
         this._wakeWordEnabled = this._settings.get_boolean('wake-word-enabled');
+        this._wakeWord = this._settings.get_string('wake-word') || 'assistant';
         this._assistantSoundsEnabled = this._settings.get_boolean('assistant-sounds-enabled');
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._instances = new Map();
@@ -4397,6 +4415,14 @@ export default class LinotchExtension extends Extension {
             'changed::mascot-shape',
             () => this._applyMascotShape()
         );
+        this._mascotColorChangedId = this._settings.connect(
+            'changed::mascot-color',
+            () => this._applyMascotColor()
+        );
+        this._assistantGlowColorChangedId = this._settings.connect(
+            'changed::assistant-glow-color',
+            () => this._applyAssistantGlowColor()
+        );
         this._timeFormatChangedId = this._settings.connect(
             'changed::use-12-hour-time',
             () => this._applyTimeFormat()
@@ -4404,6 +4430,12 @@ export default class LinotchExtension extends Extension {
         this._wakeWordChangedId = this._settings.connect(
             'changed::wake-word-enabled',
             () => this._applyWakeWordEnabled()
+        );
+        this._wakeWordTextChangedId = this._settings.connect(
+            'changed::wake-word',
+            () => {
+                this._wakeWord = this._settings?.get_string('wake-word') || 'assistant';
+            }
         );
         this._assistantSoundsChangedId = this._settings.connect(
             'changed::assistant-sounds-enabled',
@@ -4561,7 +4593,7 @@ export default class LinotchExtension extends Extension {
             if (!this._wakeWordEnabled)
                 return;
 
-            const wake = findWakeWordInAlternatives(candidates);
+            const wake = findWakeWordInAlternatives(candidates, this._wakeWord);
             if (!wake)
                 return;
 
@@ -4577,7 +4609,7 @@ export default class LinotchExtension extends Extension {
 
         // Ignore a bare wake-word utterance if spotlight is already open
         if (mode === 'wake') {
-            const wake = findWakeWordInAlternatives(candidates);
+            const wake = findWakeWordInAlternatives(candidates, this._wakeWord);
             if (wake) {
                 if (wake.remainder)
                     this._executeVoiceText(wake.remainder);
@@ -4592,7 +4624,7 @@ export default class LinotchExtension extends Extension {
     }
 
     _executeVoiceText(text) {
-        const cmd = parseVoiceCommand(text);
+        const cmd = parseVoiceCommand(text, this._wakeWord);
         if (!cmd)
             return false;
 
@@ -5011,6 +5043,28 @@ export default class LinotchExtension extends Extension {
         }
     }
 
+    _applyMascotColor() {
+        if (!this._settings)
+            return;
+
+        this._mascotColor = this._settings.get_string('mascot-color') || 'white';
+        if (this._instances) {
+            for (const instance of this._instances.values())
+                instance.setMascotColor(this._mascotColor);
+        }
+    }
+
+    _applyAssistantGlowColor() {
+        if (!this._settings)
+            return;
+
+        this._assistantGlowColor = this._settings.get_string('assistant-glow-color') || 'blue';
+        if (this._instances) {
+            for (const instance of this._instances.values())
+                instance.setAssistantGlowColor(this._assistantGlowColor);
+        }
+    }
+
     _applyTimeFormat() {
         if (!this._settings)
             return;
@@ -5063,6 +5117,14 @@ export default class LinotchExtension extends Extension {
                 this._settings.disconnect(this._mascotShapeChangedId);
                 this._mascotShapeChangedId = null;
             }
+            if (this._mascotColorChangedId) {
+                this._settings.disconnect(this._mascotColorChangedId);
+                this._mascotColorChangedId = null;
+            }
+            if (this._assistantGlowColorChangedId) {
+                this._settings.disconnect(this._assistantGlowColorChangedId);
+                this._assistantGlowColorChangedId = null;
+            }
             if (this._timeFormatChangedId) {
                 this._settings.disconnect(this._timeFormatChangedId);
                 this._timeFormatChangedId = null;
@@ -5070,6 +5132,10 @@ export default class LinotchExtension extends Extension {
             if (this._wakeWordChangedId) {
                 this._settings.disconnect(this._wakeWordChangedId);
                 this._wakeWordChangedId = null;
+            }
+            if (this._wakeWordTextChangedId) {
+                this._settings.disconnect(this._wakeWordTextChangedId);
+                this._wakeWordTextChangedId = null;
             }
             if (this._assistantSoundsChangedId) {
                 this._settings.disconnect(this._assistantSoundsChangedId);

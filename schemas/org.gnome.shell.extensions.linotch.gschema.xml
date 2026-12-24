@@ -49,6 +49,33 @@
       <summary>Mascot shape</summary>
       <description>Shape of the cursor-following mascot displayed on the Date &amp; Time view.</description>
     </key>
+    <key name="mascot-color" type="s">
+      <choices>
+        <choice value="white"/>
+        <choice value="blue"/>
+        <choice value="purple"/>
+        <choice value="mint"/>
+        <choice value="amber"/>
+        <choice value="rose"/>
+        <choice value="cyan"/>
+      </choices>
+      <default>'white'</default>
+      <summary>Mascot colour</summary>
+      <description>Body colour of the Linotch mascot.</description>
+    </key>
+    <key name="assistant-glow-color" type="s">
+      <choices>
+        <choice value="blue"/>
+        <choice value="purple"/>
+        <choice value="emerald"/>
+        <choice value="amber"/>
+        <choice value="rose"/>
+        <choice value="cyan"/>
+      </choices>
+      <default>'blue'</default>
+      <summary>Mascot glow colour</summary>
+      <description>Default idle glow colour around the mascot in the voice assistant view.</description>
+    </key>
     <key name="use-12-hour-time" type="b">
       <default>false</default>
       <summary>Use 12-hour time format</summary>
@@ -61,8 +88,13 @@
     </key>
     <key name="wake-word-enabled" type="b">
       <default>false</default>
-      <summary>Listen for "Hey Assistant" wake word</summary>
-      <description>Keep the microphone listening in the background so saying "Hey/Hi/OK Assistant" opens the notch voice assistant automatically.</description>
+      <summary>Listen for wake word</summary>
+      <description>Keep the microphone listening in the background so saying Hey/Hi/OK followed by the wake word opens the notch voice assistant automatically.</description>
+    </key>
+    <key name="wake-word" type="s">
+      <default>'assistant'</default>
+      <summary>Wake word</summary>
+      <description>Word spoken after Hey, Hi, OK, or Okay to activate the voice assistant (default: assistant).</description>
     </key>
     <key name="assistant-sounds-enabled" type="b">
       <default>true</default>

@@ -947,10 +947,11 @@ export function launchUri(uri) {
 
 // --- Command Parser ---
 
-const WAKE_WORD_PREFIX_RE =
-    /(?:^|\b)(?:hey|hi|ok|okay)[,\s]+assistant\b[,:\s-]*(.*)$/i;
+function escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-export function parseWakeWord(transcript) {
+export function parseWakeWord(transcript, wakeWord = 'assistant') {
     if (!transcript || typeof transcript !== 'string')
         return null;
 
@@ -963,7 +964,11 @@ export function parseWakeWord(transcript) {
     if (!cleaned)
         return null;
 
-    const direct = cleaned.match(WAKE_WORD_PREFIX_RE);
+    const target = (wakeWord ?? 'assistant').trim().toLowerCase() || 'assistant';
+    const wakePattern = escapeRegex(target).replace(/\s+/g, '[\\s-]+');
+    const re = new RegExp(`(?:^|\\b)(?:hey|hi|ok|okay)[,\\s]+${wakePattern}\\b[,:\\s-]*(.*)$`, 'i');
+
+    const direct = cleaned.match(re);
     if (direct) {
         return {
             matched: true,
@@ -974,19 +979,19 @@ export function parseWakeWord(transcript) {
     return null;
 }
 
-export function findWakeWordInAlternatives(alternatives) {
+export function findWakeWordInAlternatives(alternatives, wakeWord = 'assistant') {
     if (!Array.isArray(alternatives))
         return null;
 
     for (const alt of alternatives) {
-        const match = parseWakeWord(alt);
+        const match = parseWakeWord(alt, wakeWord);
         if (match)
             return match;
     }
     return null;
 }
 
-function cleanTranscript(transcript) {
+function cleanTranscript(transcript, wakeWord = 'assistant') {
     if (!transcript || typeof transcript !== 'string')
         return '';
 
@@ -996,7 +1001,7 @@ function cleanTranscript(transcript) {
         .replace(/\s+/g, ' ')
         .trim();
 
-    const wake = parseWakeWord(text);
+    const wake = parseWakeWord(text, wakeWord);
     if (wake && wake.remainder)
         text = wake.remainder;
 
@@ -1021,8 +1026,8 @@ function parseToggleCommand(lower, targetPattern) {
     return null;
 }
 
-export function parseVoiceCommand(transcript) {
-    const cleaned = cleanTranscript(transcript);
+export function parseVoiceCommand(transcript, wakeWord = 'assistant') {
+    const cleaned = cleanTranscript(transcript, wakeWord);
     if (!cleaned)
         return null;
 
