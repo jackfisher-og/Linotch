@@ -88,6 +88,7 @@ const LIQUID_ANIM_INTERVAL_MS = 16;
 const MASCOT_TRACK_INTERVAL_MS = 20;
 const MASCOT_SPOTLIGHT_KEYBINDING = 'toggle-mascot-shortcut';
 const MASCOT_SPOTLIGHT_SCALE = 1.85;
+const MASCOT_WINK_DURATION_MS = 340;
 
 const THEME_SOLID = 'solid';
 const THEME_FROSTED = 'frosted';
@@ -436,6 +437,10 @@ class NotchInstance {
         this._mascotBlinkScale = 1;
         this._mascotBlinkState = 0; // 0 = open, 1 = closing, 2 = opening
         this._mascotNextBlinkUs = 0;
+        this._mascotWinkActive = false;
+        this._mascotWinkStartUs = 0;
+        this._mascotWinkAmount = 0;
+        this._mascotWinkCallback = null;
 
         this._container = new St.Widget({
             style_class: 'linotch-container',
@@ -533,6 +538,10 @@ class NotchInstance {
 
     get isMascotSpotlight() {
         return this._mascotSpotlightActive;
+    }
+
+    get isMascotWinking() {
+        return this._mascotWinkActive;
     }
 
     get activePage() {
@@ -711,6 +720,10 @@ class NotchInstance {
         this._voiceLevelTarget = 0;
         this._mascotSpotlightActive = false;
         this._mascotGlowPhase = 0;
+        this._mascotWinkActive = false;
+        this._mascotWinkStartUs = 0;
+        this._mascotWinkAmount = 0;
+        this._mascotWinkCallback = null;
         this._statsView = null;
         this._statsRow = null;
         this._statWidgets = null;
@@ -1258,6 +1271,36 @@ class NotchInstance {
             this._spotlightMascot?.queue_repaint();
     }
 
+    winkAndCloseSpotlight(onAfterClose = null) {
+        if (!this._mascotSpotlightActive) {
+            onAfterClose?.();
+            return;
+        }
+
+        if (this._getAnimationDuration(MASCOT_WINK_DURATION_MS) === 0) {
+            this.setMascotSpotlight(false);
+            onAfterClose?.();
+            return;
+        }
+
+        this._mascotWinkActive = true;
+        this._mascotWinkStartUs = GLib.get_monotonic_time();
+        this._mascotWinkAmount = 0;
+        this._mascotWinkCallback = onAfterClose;
+        this._mascotBlinkScale = 1;
+        this._mascotBlinkState = 0;
+        this._voiceLevelTarget = 0;
+        this._startMascotTracking();
+        this._spotlightMascot?.queue_repaint();
+    }
+
+    _cancelMascotWink() {
+        this._mascotWinkActive = false;
+        this._mascotWinkStartUs = 0;
+        this._mascotWinkAmount = 0;
+        this._mascotWinkCallback = null;
+    }
+
     _startMascotTracking() {
         if (this._mascotTrackId || (!this._mascot && !this._spotlightMascot))
             return;
@@ -1282,46 +1325,75 @@ class NotchInstance {
                 }
 
                 const scaleFactor = this._themeContext?.scale_factor ?? 1;
-                const [mx, my] = activeMascot.get_transformed_position();
-                const mw = activeMascot.get_width();
-                const mh = activeMascot.get_height();
-
                 let targetX = 0;
                 let targetY = 0;
-                if (mw > 0 && mh > 0) {
-                    const [px, py] = global.get_pointer();
-                    const dx = px - (mx + mw / 2);
-                    const dy = py - (my + mh / 2);
-                    const dist = Math.hypot(dx, dy);
-                    if (dist > 0.5) {
-                        const strength = Math.min(1, dist / (110 * scaleFactor));
-                        targetX = (dx / dist) * strength;
-                        targetY = (dy / dist) * strength;
+
+                if (!this._mascotWinkActive) {
+                    const [mx, my] = activeMascot.get_transformed_position();
+                    const mw = activeMascot.get_width();
+                    const mh = activeMascot.get_height();
+
+                    if (mw > 0 && mh > 0) {
+                        const [px, py] = global.get_pointer();
+                        const dx = px - (mx + mw / 2);
+                        const dy = py - (my + mh / 2);
+                        const dist = Math.hypot(dx, dy);
+                        if (dist > 0.5) {
+                            const strength = Math.min(1, dist / (110 * scaleFactor));
+                            targetX = (dx / dist) * strength;
+                            targetY = (dy / dist) * strength;
+                        }
                     }
                 }
 
                 const prevX = this._mascotEyeX;
                 const prevY = this._mascotEyeY;
                 const prevBlink = this._mascotBlinkScale;
+                const prevWink = this._mascotWinkAmount;
 
-                this._mascotEyeX += (targetX - this._mascotEyeX) * 0.28;
-                this._mascotEyeY += (targetY - this._mascotEyeY) * 0.28;
+                const eyeLerp = this._mascotWinkActive ? 0.5 : 0.28;
+                this._mascotEyeX += (targetX - this._mascotEyeX) * eyeLerp;
+                this._mascotEyeY += (targetY - this._mascotEyeY) * eyeLerp;
 
-                // Occasional gentle blink
                 const nowUs = GLib.get_monotonic_time();
-                if (this._mascotBlinkState === 0 && nowUs >= this._mascotNextBlinkUs) {
-                    this._mascotBlinkState = 1;
-                } else if (this._mascotBlinkState === 1) {
-                    this._mascotBlinkScale = Math.max(0.14, this._mascotBlinkScale - 0.32);
-                    if (this._mascotBlinkScale <= 0.14)
-                        this._mascotBlinkState = 2;
-                } else if (this._mascotBlinkState === 2) {
-                    this._mascotBlinkScale = Math.min(1, this._mascotBlinkScale + 0.28);
-                    if (this._mascotBlinkScale >= 1) {
-                        this._mascotBlinkScale = 1;
-                        this._mascotBlinkState = 0;
-                        this._mascotNextBlinkUs =
-                            nowUs + (3400 + Math.round(Math.random() * 3600)) * 1000;
+
+                if (this._mascotWinkActive) {
+                    this._mascotBlinkScale = 1;
+                    this._mascotBlinkState = 0;
+                    const p = (nowUs - this._mascotWinkStartUs) / (MASCOT_WINK_DURATION_MS * 1000);
+                    if (p >= 1.0) {
+                        const cb = this._mascotWinkCallback;
+                        this._cancelMascotWink();
+                        this.setMascotSpotlight(false);
+                        cb?.();
+                        return GLib.SOURCE_REMOVE;
+                    } else if (p < 0.24) {
+                        this._mascotWinkAmount = 0;
+                    } else if (p < 0.44) {
+                        this._mascotWinkAmount = (p - 0.24) / 0.2;
+                    } else if (p < 0.76) {
+                        this._mascotWinkAmount = 1;
+                    } else if (p < 0.96) {
+                        this._mascotWinkAmount = 1 - (p - 0.76) / 0.2;
+                    } else {
+                        this._mascotWinkAmount = 0;
+                    }
+                } else {
+                    // Occasional gentle blink
+                    if (this._mascotBlinkState === 0 && nowUs >= this._mascotNextBlinkUs) {
+                        this._mascotBlinkState = 1;
+                    } else if (this._mascotBlinkState === 1) {
+                        this._mascotBlinkScale = Math.max(0.14, this._mascotBlinkScale - 0.32);
+                        if (this._mascotBlinkScale <= 0.14)
+                            this._mascotBlinkState = 2;
+                    } else if (this._mascotBlinkState === 2) {
+                        this._mascotBlinkScale = Math.min(1, this._mascotBlinkScale + 0.28);
+                        if (this._mascotBlinkScale >= 1) {
+                            this._mascotBlinkScale = 1;
+                            this._mascotBlinkState = 0;
+                            this._mascotNextBlinkUs =
+                                nowUs + (3400 + Math.round(Math.random() * 3600)) * 1000;
+                        }
                     }
                 }
 
@@ -1342,7 +1414,8 @@ class NotchInstance {
                     glowAnimated ||
                     Math.abs(this._mascotEyeX - prevX) > 0.002 ||
                     Math.abs(this._mascotEyeY - prevY) > 0.002 ||
-                    Math.abs(this._mascotBlinkScale - prevBlink) > 0.002
+                    Math.abs(this._mascotBlinkScale - prevBlink) > 0.002 ||
+                    Math.abs(this._mascotWinkAmount - prevWink) > 0.002
                 ) {
                     activeMascot.queue_repaint();
                 }
@@ -1648,18 +1721,52 @@ class NotchInstance {
         cr.setSourceRGBA(1, 1, 1, glow ? 0.99 : 0.96);
         paintShape(c => c.fill());
 
-        // Two crisp black rectangular eyes that smoothly track the cursor
+        // Two crisp black rectangular eyes that smoothly track the cursor (or wink on command)
         const eyeH = Math.max(1.5 * s, baseEyeH * this._mascotBlinkScale);
         const eyeR = Math.min(1.5 * s, eyeW * 0.3, eyeH * 0.45);
         const ex = cx + this._mascotEyeX * maxOffsetX;
         const ey = cy + eyeCenterYOffset + this._mascotEyeY * maxOffsetY;
 
         cr.setSourceRGBA(0, 0, 0, 1);
+        // Left eye
         drawRoundedRect(cr, ex - eyeSpacing - eyeW / 2, ey - eyeH / 2, eyeW, eyeH, eyeR);
         cr.fill();
 
-        drawRoundedRect(cr, ex + eyeSpacing - eyeW / 2, ey - eyeH / 2, eyeW, eyeH, eyeR);
-        cr.fill();
+        // Right eye (smooth playful wink when confirming a voice command)
+        const wink = glow ? Math.max(0, Math.min(1, this._mascotWinkAmount)) : 0;
+        const rx = ex + eyeSpacing;
+        if (wink <= 0.001) {
+            drawRoundedRect(cr, rx - eyeW / 2, ey - eyeH / 2, eyeW, eyeH, eyeR);
+            cr.fill();
+        } else {
+            const barThickness = Math.max(1.9 * s, eyeW * 0.46);
+            if (wink <= 0.55) {
+                const k = wink / 0.55;
+                const wEyeH = baseEyeH + (barThickness - baseEyeH) * k;
+                const wEyeW = eyeW * (1 + 0.25 * k);
+                const wEyeR = Math.min(1.5 * s, wEyeW * 0.3, wEyeH * 0.5);
+                drawRoundedRect(cr, rx - wEyeW / 2, ey - wEyeH / 2, wEyeW, wEyeH, wEyeR);
+                cr.fill();
+            } else {
+                const arch = (wink - 0.55) / 0.45;
+                const halfSpan = (eyeW * (1.25 + 0.25 * arch)) / 2;
+                const bow = baseEyeH * 0.28 * arch;
+                const endY = ey + bow * 0.35;
+                const ctrlY = ey - bow;
+
+                cr.newPath();
+                cr.moveTo(rx - halfSpan, endY);
+                // Cubic equivalent of quadratic curve (left -> (rx, ctrlY) -> right)
+                const cp1x = rx - halfSpan + (halfSpan * 2) / 3;
+                const cp1y = endY + ((ctrlY - endY) * 2) / 3;
+                const cp2x = rx + halfSpan - (halfSpan * 2) / 3;
+                const cp2y = endY + ((ctrlY - endY) * 2) / 3;
+                cr.curveTo(cp1x, cp1y, cp2x, cp2y, rx + halfSpan, endY);
+                cr.setLineCap(Cairo.LineCap.ROUND);
+                cr.setLineWidth(barThickness);
+                cr.stroke();
+            }
+        }
     }
 
     _buildStatsView() {
@@ -3596,6 +3703,7 @@ class NotchInstance {
             this._hideDotsRow();
             this._hideInlineViewsImmediate();
 
+            this._cancelMascotWink();
             this._mascotSpotlightActive = true;
             this._isExpanded = true;
             this._scrollAccum = 0;
@@ -3634,6 +3742,7 @@ class NotchInstance {
 
             this._extension?._syncActiveMonitors();
         } else {
+            this._cancelMascotWink();
             this._mascotSpotlightActive = false;
             this._isExpanded = false;
             this._activePage = PAGE_CLOCK;
@@ -4424,6 +4533,9 @@ export default class LinotchExtension extends Extension {
     }
 
     _handleVoiceTranscript(text) {
+        if (this._getMascotSpotlightInstance()?.isMascotWinking)
+            return;
+
         const cmd = parseVoiceCommand(text);
         if (!cmd)
             return;
@@ -4433,9 +4545,14 @@ export default class LinotchExtension extends Extension {
             mediaMonitor: this._mediaMonitor,
             pomodoroTimer: this._pomodoroTimer,
             notificationMonitor: this._notificationMonitor,
-            closeSpotlight: () => {
+            closeSpotlight: onClosed => {
                 const active = this._getMascotSpotlightInstance();
-                active?.setMascotSpotlight(false);
+                if (active) {
+                    this._voiceMonitor?.stop();
+                    active.winkAndCloseSpotlight(onClosed);
+                } else {
+                    onClosed?.();
+                }
             },
             showSpotlightStatus: message => {
                 const active = this._getMascotSpotlightInstance();

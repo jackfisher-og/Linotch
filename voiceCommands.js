@@ -1138,19 +1138,16 @@ export function executeVoiceCommand(cmd, ctx) {
             cmd.engine === 'duckduckgo'
                 ? `https://duckduckgo.com/?q=${encoded}`
                 : `https://www.google.com/search?q=${encoded}`;
-        ctx.closeSpotlight();
-        launchUri(url);
+        ctx.closeSpotlight(() => launchUri(url));
         return;
     }
 
     case 'open_site': {
         ctx.resolveSite(cmd.target, true, url => {
-            if (url) {
-                ctx.closeSpotlight();
-                launchUri(url);
-            } else {
+            if (url)
+                ctx.closeSpotlight(() => launchUri(url));
+            else
                 ctx.showSpotlightStatus('Site is unavailable');
-            }
         });
         return;
     }
@@ -1159,275 +1156,266 @@ export function executeVoiceCommand(cmd, ctx) {
         const wantsFolderExplicitly = /\b(?:folder|directory)\b/i.test(cmd.target);
         const folder = findSpecialFolder(cmd.target);
         if (folder && (wantsFolderExplicitly || folder.name !== 'music')) {
-            ctx.closeSpotlight();
-            launchUri(folder.uri);
+            ctx.closeSpotlight(() => launchUri(folder.uri));
             return;
         }
 
         // 2. Installed desktop apps & PWAs
         const appInfo = findInstalledApp(cmd.target);
         if (appInfo) {
-            const launched = launchInstalledApp(appInfo);
-            if (launched)
-                ctx.closeSpotlight();
-            else
-                ctx.showSpotlightStatus('App is unavailable');
+            ctx.closeSpotlight(() => launchInstalledApp(appInfo));
             return;
         }
 
         if (folder) {
-            ctx.closeSpotlight();
-            launchUri(folder.uri);
+            ctx.closeSpotlight(() => launchUri(folder.uri));
             return;
         }
 
         // 3. Websites (explicit domains, browser bookmarks/history, or live TLD probe)
         ctx.resolveSite(cmd.target, false, url => {
-            if (url) {
-                ctx.closeSpotlight();
-                launchUri(url);
-            } else {
+            if (url)
+                ctx.closeSpotlight(() => launchUri(url));
+            else
                 ctx.showSpotlightStatus('App is unavailable');
-            }
         });
         return;
     }
 
     case 'media': {
-        ctx.closeSpotlight();
-        const media = ctx.mediaMonitor;
-        if (!media)
-            return;
-        if (cmd.action === 'play') {
-            media.play();
-            ctx.showToast({iconName: 'media-playback-start-symbolic', label: 'Media', value: 'Playing', color: '#30d158'});
-        } else if (cmd.action === 'pause') {
-            media.pause();
-            ctx.showToast({iconName: 'media-playback-pause-symbolic', label: 'Media', value: 'Paused', color: '#8e8e93'});
-        } else if (cmd.action === 'play_pause') {
-            media.playPause();
-        } else if (cmd.action === 'next') {
-            media.next();
-            ctx.showToast({iconName: 'media-skip-forward-symbolic', label: 'Media', value: 'Next', color: '#3b9eff'});
-        } else if (cmd.action === 'previous') {
-            media.previous();
-            ctx.showToast({iconName: 'media-skip-backward-symbolic', label: 'Media', value: 'Previous', color: '#3b9eff'});
-        } else if (cmd.action === 'switch_player') {
-            media.switchPlayer(1);
-            ctx.showToast({iconName: 'audio-x-generic-symbolic', label: 'Player', value: 'Switched', color: '#3b9eff'});
-        }
+        ctx.closeSpotlight(() => {
+            const media = ctx.mediaMonitor;
+            if (!media)
+                return;
+            if (cmd.action === 'play') {
+                media.play();
+                ctx.showToast({iconName: 'media-playback-start-symbolic', label: 'Media', value: 'Playing', color: '#30d158'});
+            } else if (cmd.action === 'pause') {
+                media.pause();
+                ctx.showToast({iconName: 'media-playback-pause-symbolic', label: 'Media', value: 'Paused', color: '#8e8e93'});
+            } else if (cmd.action === 'play_pause') {
+                media.playPause();
+            } else if (cmd.action === 'next') {
+                media.next();
+                ctx.showToast({iconName: 'media-skip-forward-symbolic', label: 'Media', value: 'Next', color: '#3b9eff'});
+            } else if (cmd.action === 'previous') {
+                media.previous();
+                ctx.showToast({iconName: 'media-skip-backward-symbolic', label: 'Media', value: 'Previous', color: '#3b9eff'});
+            } else if (cmd.action === 'switch_player') {
+                media.switchPlayer(1);
+                ctx.showToast({iconName: 'audio-x-generic-symbolic', label: 'Player', value: 'Switched', color: '#3b9eff'});
+            }
+        });
         return;
     }
 
     case 'volume_delta':
-        ctx.closeSpotlight();
-        ctx.statusMonitor?.adjustVolume(cmd.delta);
+        ctx.closeSpotlight(() => ctx.statusMonitor?.adjustVolume(cmd.delta));
         return;
 
     case 'volume_set':
-        ctx.closeSpotlight();
-        ctx.statusMonitor?.setVolumePercent(cmd.percent);
+        ctx.closeSpotlight(() => ctx.statusMonitor?.setVolumePercent(cmd.percent));
         return;
 
     case 'volume_mute':
-        ctx.closeSpotlight();
-        ctx.statusMonitor?.setOutputMuted(cmd.muted);
+        ctx.closeSpotlight(() => ctx.statusMonitor?.setOutputMuted(cmd.muted));
         return;
 
     case 'mic_mute':
-        ctx.closeSpotlight();
-        ctx.statusMonitor?.setMicMuted(cmd.muted);
+        ctx.closeSpotlight(() => ctx.statusMonitor?.setMicMuted(cmd.muted));
         return;
 
     case 'brightness_delta':
-        ctx.closeSpotlight();
-        ctx.statusMonitor?.adjustBrightness(cmd.delta);
+        ctx.closeSpotlight(() => ctx.statusMonitor?.adjustBrightness(cmd.delta));
         return;
 
     case 'brightness_set':
-        ctx.closeSpotlight();
-        ctx.statusMonitor?.setBrightnessPercent(cmd.percent);
+        ctx.closeSpotlight(() => ctx.statusMonitor?.setBrightnessPercent(cmd.percent));
         return;
 
     case 'wifi':
-        ctx.closeSpotlight();
-        if (cmd.action === 'on')
-            ctx.statusMonitor?.setWifiEnabled(true);
-        else if (cmd.action === 'off')
-            ctx.statusMonitor?.setWifiEnabled(false);
-        else
-            ctx.statusMonitor?.toggleWifi();
+        ctx.closeSpotlight(() => {
+            if (cmd.action === 'on')
+                ctx.statusMonitor?.setWifiEnabled(true);
+            else if (cmd.action === 'off')
+                ctx.statusMonitor?.setWifiEnabled(false);
+            else
+                ctx.statusMonitor?.toggleWifi();
+        });
         return;
 
     case 'bluetooth':
-        ctx.closeSpotlight();
-        if (cmd.action === 'on')
-            ctx.statusMonitor?.setBluetoothEnabled(true);
-        else if (cmd.action === 'off')
-            ctx.statusMonitor?.setBluetoothEnabled(false);
-        else
-            ctx.statusMonitor?.toggleBluetooth();
+        ctx.closeSpotlight(() => {
+            if (cmd.action === 'on')
+                ctx.statusMonitor?.setBluetoothEnabled(true);
+            else if (cmd.action === 'off')
+                ctx.statusMonitor?.setBluetoothEnabled(false);
+            else
+                ctx.statusMonitor?.toggleBluetooth();
+        });
         return;
 
     case 'night_light':
-        ctx.closeSpotlight();
-        if (cmd.action === 'on')
-            ctx.statusMonitor?.setNightLightEnabled(true);
-        else if (cmd.action === 'off')
-            ctx.statusMonitor?.setNightLightEnabled(false);
-        else
-            ctx.statusMonitor?.toggleNightLight();
+        ctx.closeSpotlight(() => {
+            if (cmd.action === 'on')
+                ctx.statusMonitor?.setNightLightEnabled(true);
+            else if (cmd.action === 'off')
+                ctx.statusMonitor?.setNightLightEnabled(false);
+            else
+                ctx.statusMonitor?.toggleNightLight();
+        });
         return;
 
     case 'dnd':
-        ctx.closeSpotlight();
-        if (cmd.action === 'on')
-            ctx.statusMonitor?.setDoNotDisturbEnabled(true);
-        else if (cmd.action === 'off')
-            ctx.statusMonitor?.setDoNotDisturbEnabled(false);
-        else
-            ctx.statusMonitor?.toggleDoNotDisturb();
+        ctx.closeSpotlight(() => {
+            if (cmd.action === 'on')
+                ctx.statusMonitor?.setDoNotDisturbEnabled(true);
+            else if (cmd.action === 'off')
+                ctx.statusMonitor?.setDoNotDisturbEnabled(false);
+            else
+                ctx.statusMonitor?.toggleDoNotDisturb();
+        });
         return;
 
     case 'power_profile':
-        ctx.closeSpotlight();
-        ctx.statusMonitor?.setPowerProfile(cmd.profile);
+        ctx.closeSpotlight(() => ctx.statusMonitor?.setPowerProfile(cmd.profile));
         return;
 
     case 'start_timer':
-        ctx.closeSpotlight();
-        ctx.startVoiceTimer(cmd.seconds);
+        ctx.closeSpotlight(() => ctx.startVoiceTimer(cmd.seconds));
         return;
 
     case 'cancel_timer':
-        ctx.closeSpotlight();
-        ctx.cancelVoiceTimer();
+        ctx.closeSpotlight(() => ctx.cancelVoiceTimer());
         return;
 
     case 'pomodoro': {
-        ctx.closeSpotlight();
-        const pomo = ctx.pomodoroTimer;
-        if (!pomo)
-            return;
-        if (cmd.action === 'start') {
-            pomo.start();
-            ctx.showToast({iconName: 'alarm-symbolic', label: 'Pomodoro', value: 'Started', color: '#ff453a'});
-        } else if (cmd.action === 'pause') {
-            if (ctx.hasActiveVoiceTimer?.()) {
-                ctx.cancelVoiceTimer();
-            } else {
-                pomo.pause();
-                ctx.showToast({iconName: 'alarm-symbolic', label: 'Pomodoro', value: 'Paused', color: '#8e8e93'});
+        ctx.closeSpotlight(() => {
+            const pomo = ctx.pomodoroTimer;
+            if (!pomo)
+                return;
+            if (cmd.action === 'start') {
+                pomo.start();
+                ctx.showToast({iconName: 'alarm-symbolic', label: 'Pomodoro', value: 'Started', color: '#ff453a'});
+            } else if (cmd.action === 'pause') {
+                if (ctx.hasActiveVoiceTimer?.()) {
+                    ctx.cancelVoiceTimer();
+                } else {
+                    pomo.pause();
+                    ctx.showToast({iconName: 'alarm-symbolic', label: 'Pomodoro', value: 'Paused', color: '#8e8e93'});
+                }
+            } else if (cmd.action === 'reset') {
+                pomo.reset();
+                ctx.showToast({iconName: 'alarm-symbolic', label: 'Pomodoro', value: 'Reset', color: '#3b9eff'});
+            } else if (cmd.action === 'skip') {
+                pomo.nextPhase();
+                ctx.showToast({
+                    iconName: 'alarm-symbolic',
+                    label: 'Pomodoro',
+                    value: pomo.state.label,
+                    color: pomo.state.color,
+                });
             }
-        } else if (cmd.action === 'reset') {
-            pomo.reset();
-            ctx.showToast({iconName: 'alarm-symbolic', label: 'Pomodoro', value: 'Reset', color: '#3b9eff'});
-        } else if (cmd.action === 'skip') {
-            pomo.nextPhase();
-            ctx.showToast({
-                iconName: 'alarm-symbolic',
-                label: 'Pomodoro',
-                value: pomo.state.label,
-                color: pomo.state.color,
-            });
-        }
+        });
         return;
     }
 
     case 'workspace': {
-        ctx.closeSpotlight();
-        const wm = global.workspace_manager;
-        if (!wm)
-            return;
-        const count = wm.n_workspaces;
-        if (count <= 0)
-            return;
+        ctx.closeSpotlight(() => {
+            const wm = global.workspace_manager;
+            if (!wm)
+                return;
+            const count = wm.n_workspaces;
+            if (count <= 0)
+                return;
 
-        let targetIdx;
-        if (typeof cmd.index === 'number')
-            targetIdx = Math.max(0, Math.min(count - 1, cmd.index));
-        else
-            targetIdx = Math.max(0, Math.min(count - 1, wm.get_active_workspace_index() + cmd.delta));
+            let targetIdx;
+            if (typeof cmd.index === 'number')
+                targetIdx = Math.max(0, Math.min(count - 1, cmd.index));
+            else
+                targetIdx = Math.max(0, Math.min(count - 1, wm.get_active_workspace_index() + cmd.delta));
 
-        const ws = wm.get_workspace_by_index(targetIdx);
-        ws?.activate(global.get_current_time());
+            const ws = wm.get_workspace_by_index(targetIdx);
+            ws?.activate(global.get_current_time());
+        });
         return;
     }
 
     case 'window': {
-        ctx.closeSpotlight();
-        const win = global.display?.focus_window;
-        if (!win)
-            return;
+        ctx.closeSpotlight(() => {
+            const win = global.display?.focus_window;
+            if (!win)
+                return;
 
-        const now = global.get_current_time();
-        if (cmd.action === 'close')
-            win.delete(now);
-        else if (cmd.action === 'maximize')
-            maximizeWindow(win);
-        else if (cmd.action === 'unmaximize')
-            unmaximizeWindow(win);
-        else if (cmd.action === 'minimize')
-            win.minimize();
-        else if (cmd.action === 'fullscreen') {
-            if (win.fullscreen)
-                win.unmake_fullscreen();
-            else
-                win.make_fullscreen();
-        } else if (cmd.action === 'snap_left')
-            snapWindow(win, 'left');
-        else if (cmd.action === 'snap_right')
-            snapWindow(win, 'right');
+            const now = global.get_current_time();
+            if (cmd.action === 'close')
+                win.delete(now);
+            else if (cmd.action === 'maximize')
+                maximizeWindow(win);
+            else if (cmd.action === 'unmaximize')
+                unmaximizeWindow(win);
+            else if (cmd.action === 'minimize')
+                win.minimize();
+            else if (cmd.action === 'fullscreen') {
+                if (win.fullscreen)
+                    win.unmake_fullscreen();
+                else
+                    win.make_fullscreen();
+            } else if (cmd.action === 'snap_left')
+                snapWindow(win, 'left');
+            else if (cmd.action === 'snap_right')
+                snapWindow(win, 'right');
+        });
         return;
     }
 
     case 'overview':
-        ctx.closeSpotlight();
-        Main.overview?.toggle?.();
+        ctx.closeSpotlight(() => Main.overview?.toggle?.());
         return;
 
     case 'show_desktop': {
-        ctx.closeSpotlight();
-        const ws = global.workspace_manager?.get_active_workspace();
-        if (!ws)
-            return;
-        for (const win of ws.list_windows()) {
-            if (!win.minimized && win.window_type === Meta.WindowType.NORMAL)
-                win.minimize();
-        }
+        ctx.closeSpotlight(() => {
+            const ws = global.workspace_manager?.get_active_workspace();
+            if (!ws)
+                return;
+            for (const win of ws.list_windows()) {
+                if (!win.minimized && win.window_type === Meta.WindowType.NORMAL)
+                    win.minimize();
+            }
+        });
         return;
     }
 
     case 'screenshot':
-        ctx.closeSpotlight();
-        ctx.scheduleDelayed(260, () => {
-            try {
-                Main.screenshotUI?.open?.();
-            } catch (_e) {
-                // Ignore
-            }
+        ctx.closeSpotlight(() => {
+            ctx.scheduleDelayed(260, () => {
+                try {
+                    Main.screenshotUI?.open?.();
+                } catch (_e) {
+                    // Ignore
+                }
+            });
         });
         return;
 
     case 'clear_notifications':
-        ctx.closeSpotlight();
-        ctx.notificationMonitor?.clearHistory();
-        ctx.showToast({
-            iconName: 'preferences-system-notifications-symbolic',
-            label: 'Notifications',
-            value: 'Cleared',
-            color: '#3b9eff',
+        ctx.closeSpotlight(() => {
+            ctx.notificationMonitor?.clearHistory();
+            ctx.showToast({
+                iconName: 'preferences-system-notifications-symbolic',
+                label: 'Notifications',
+                value: 'Cleared',
+                color: '#3b9eff',
+            });
         });
         return;
 
     case 'lock_screen':
-        ctx.closeSpotlight();
-        ctx.scheduleDelayed(180, () => lockScreen());
+        ctx.closeSpotlight(() => ctx.scheduleDelayed(180, () => lockScreen()));
         return;
 
     case 'suspend':
-        ctx.closeSpotlight();
-        ctx.scheduleDelayed(180, () => suspendComputer());
+        ctx.closeSpotlight(() => ctx.scheduleDelayed(180, () => suspendComputer()));
         return;
     }
 }
