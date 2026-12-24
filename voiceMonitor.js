@@ -18,6 +18,7 @@ export class VoiceMonitor {
 
         this._reqSeq = 0;
         this._pendingSiteResolves = new Map();
+        this._pendingSongResolves = new Map();
     }
 
     get active() {
@@ -108,10 +109,35 @@ export class VoiceMonitor {
         }
     }
 
-    _failPendingResolves() {
-        if (this._pendingSiteResolves.size === 0)
+    resolveSong(query, platform, callback) {
+        if (!this._active || this._destroyed || !this._stdinStream) {
+            callback(null);
             return;
-        this._pendingSiteResolves.clear();
+        }
+
+        const id = ++this._reqSeq;
+        this._pendingSongResolves.set(id, callback);
+
+        const payload = `${JSON.stringify({
+            cmd: 'resolve_song',
+            id,
+            query,
+            platform: platform || 'spotify',
+        })}\n`;
+
+        try {
+            this._stdinStream.write_all(this._encoder.encode(payload), null);
+        } catch (_e) {
+            this._pendingSongResolves.delete(id);
+            callback(null);
+        }
+    }
+
+    _failPendingResolves() {
+        if (this._pendingSiteResolves.size > 0)
+            this._pendingSiteResolves.clear();
+        if (this._pendingSongResolves.size > 0)
+            this._pendingSongResolves.clear();
     }
 
     _spawnHelper() {
@@ -261,6 +287,14 @@ export class VoiceMonitor {
             if (cb) {
                 this._pendingSiteResolves.delete(msg.id);
                 cb(msg.url ?? null);
+            }
+            break;
+        }
+        case 'song_resolved': {
+            const cb = this._pendingSongResolves.get(msg.id);
+            if (cb) {
+                this._pendingSongResolves.delete(msg.id);
+                cb(msg.result ?? null);
             }
             break;
         }

@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import pathlib
 import queue
 import re
 import shutil
@@ -884,6 +885,733 @@ def resolve_site_url(query, allow_lucky=False):
     return None
 
 
+# --- Music Track Resolution (Zero-API-Key) ---
+
+_MUSIC_USER_AGENT = (
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+)
+_AUDIO_EXTS = frozenset({
+    '.mp3', '.flac', '.ogg', '.opus', '.m4a', '.wav', '.aac', '.wma', '.webm', '.alac',
+})
+_UNWANTED_TRACK_TERMS = ('karaoke', 'tribute', 'ringtone', '8-bit', '8 bit', 'lullaby')
+
+
+def _http_get_text(url, timeout=3.0, max_bytes=1024 * 1024):
+    req = urllib.request.Request(
+        url,
+        headers={
+            'User-Agent': _MUSIC_USER_AGENT,
+            'Accept-Language': 'en-US,en;q=0.9',
+        },
+    )
+    ctx = ssl.create_default_context()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            if resp.status >= 400:
+                return None
+            raw = resp.read(max_bytes)
+            return raw.decode('utf-8', errors='replace')
+    except Exception:
+        return None
+
+
+def _http_get_json(url, timeout=3.0):
+    text = _http_get_text(url, timeout=timeout)
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def _norm_music_text(text):
+    return re.sub(r'[^a-z0-9]+', ' ', (text or '').lower()).strip()
+
+
+def _split_song_query(raw):
+    cleaned = re.sub(r'\s+', ' ', (raw or '').strip())
+    m = re.match(r'^(.+?)\s+by\s+(.+)$', cleaned, re.IGNORECASE)
+    if m:
+        title_part = m.group(1).strip()
+        artist_part = m.group(2).strip()
+        search_term = f'{title_part} {artist_part}'.strip()
+        return search_term, _norm_music_text(title_part), _norm_music_text(artist_part)
+    return cleaned, _norm_music_text(cleaned), ''
+
+
+def _strip_feat_suffix(title):
+    return re.sub(
+        r'\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]',
+        '',
+        title or '',
+        flags=re.IGNORECASE,
+    ).strip()
+
+
+def _score_track_candidate(query_norm, title_hint, artist_hint, track_title, track_artist):
+    t_norm = _norm_music_text(track_title)
+    t_base = _norm_music_text(_strip_feat_suffix(track_title))
+    a_norm = _norm_music_text(track_artist)
+    combined = f'{t_norm} {a_norm}'.strip()
+    if not combined:
+        return -100
+
+    score = 0.0
+    if title_hint:
+        if t_norm == title_hint or t_base == title_hint:
+            score += 65
+        elif t_norm.startswith(title_hint) or title_hint in t_norm:
+            score += 42
+        else:
+            t_words = set(t_norm.split())
+            h_words = [w for w in title_hint.split() if len(w) >= 2]
+            if h_words:
+                matched = sum(1 for w in h_words if w in t_words)
+                score += 35 * (matched / len(h_words))
+
+    if artist_hint:
+        if a_norm == artist_hint:
+            score += 50
+        elif artist_hint in a_norm or a_norm in artist_hint:
+            score += 36
+        else:
+            a_words = set(a_norm.split())
+            h_words = [w for w in artist_hint.split() if len(w) >= 2]
+            if h_words:
+                matched = sum(1 for w in h_words if w in a_words)
+                score += 30 * (matched / len(h_words))
+    else:
+        c_words = set(combined.split())
+        q_words = [w for w in query_norm.split() if len(w) >= 2]
+        if q_words:
+            matched = sum(1 for w in q_words if w in c_words)
+            score += 35 * (matched / len(q_words))
+
+    for bad in _UNWANTED_TRACK_TERMS:
+        if bad in combined and bad not in query_norm:
+            score -= 45
+
+    if 'instrumental' in combined and 'instrumental' not in query_norm:
+        score -= 20
+    if 'cover' in combined and 'cover' not in query_norm:
+        score -= 18
+
+    return score
+
+
+def _search_itunes_track(raw_query):
+    search_term, title_hint, artist_hint = _split_song_query(raw_query)
+    query_norm = _norm_music_text(search_term)
+    if not query_norm:
+        return None
+
+    encoded = urllib.parse.quote_plus(search_term)
+    data = _http_get_json(
+        f'https://itunes.apple.com/search?term={encoded}&media=music&entity=song&limit=8',
+        timeout=2.6,
+    )
+    results = data.get('results') if isinstance(data, dict) else None
+    if not isinstance(results, list) or not results:
+        return None
+
+    best = None
+    best_score = -999.0
+    for idx, item in enumerate(results):
+        if not isinstance(item, dict):
+            continue
+        url = item.get('trackViewUrl') or ''
+        title = item.get('trackName') or ''
+        artist = item.get('artistName') or ''
+        if not url or not title:
+            continue
+        score = _score_track_candidate(query_norm, title_hint, artist_hint, title, artist) - idx * 1.5
+        if score > best_score:
+            best_score = score
+            track_id = item.get('trackId')
+            best = {
+                'id': str(track_id) if track_id else '',
+                'title': title,
+                'artist': artist,
+                'url': url,
+                'source': 'itunes',
+                'score': score,
+            }
+    return best
+
+
+def _search_deezer_track(raw_query):
+    search_term, title_hint, artist_hint = _split_song_query(raw_query)
+    query_norm = _norm_music_text(search_term)
+    if not query_norm:
+        return None
+
+    encoded = urllib.parse.quote_plus(search_term)
+    data = _http_get_json(
+        f'https://api.deezer.com/search/track?q={encoded}&limit=8',
+        timeout=2.6,
+    )
+    items = data.get('data') if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+
+    best = None
+    best_score = -999.0
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        track_id = item.get('id')
+        title = item.get('title') or ''
+        artist_obj = item.get('artist') or {}
+        artist = artist_obj.get('name') if isinstance(artist_obj, dict) else ''
+        link = item.get('link') or (f'https://www.deezer.com/track/{track_id}' if track_id else '')
+        if not link or not title:
+            continue
+        score = _score_track_candidate(query_norm, title_hint, artist_hint, title, artist) - idx * 1.5
+        if score > best_score:
+            best_score = score
+            best = {
+                'id': str(track_id) if track_id else '',
+                'title': title,
+                'artist': artist or '',
+                'url': link,
+                'source': 'deezer',
+                'score': score,
+            }
+    return best
+
+
+def _search_seed_tracks(raw_query):
+    """Query iTunes and Deezer concurrently and return both matches."""
+    results = {'itunes': None, 'deezer': None}
+
+    def _run_itunes():
+        results['itunes'] = _search_itunes_track(raw_query)
+
+    def _run_deezer():
+        results['deezer'] = _search_deezer_track(raw_query)
+
+    t1 = threading.Thread(target=_run_itunes, daemon=True)
+    t2 = threading.Thread(target=_run_deezer, daemon=True)
+    t1.start()
+    t2.start()
+    t1.join(timeout=2.8)
+    t2.join(timeout=2.8)
+    return results['itunes'], results['deezer']
+
+
+def _search_best_seed_track(raw_query):
+    it, dz = _search_seed_tracks(raw_query)
+    if it and dz:
+        return it if it['score'] >= dz['score'] else dz
+    return it or dz
+
+
+def _search_statsfm_tracks(title_query):
+    if not title_query:
+        return []
+    encoded = urllib.parse.quote_plus(title_query)
+    data = _http_get_json(
+        f'https://api.stats.fm/api/v1/search/elastic?query={encoded}&type=track&limit=15',
+        timeout=3.0,
+    )
+    items = data.get('items') if isinstance(data, dict) else None
+    tracks = items.get('tracks') if isinstance(items, dict) else None
+    return tracks if isinstance(tracks, list) else []
+
+
+def _resolve_spotify_via_statsfm(raw_query, it_seed, dz_seed):
+    search_term, title_hint, artist_hint = _split_song_query(raw_query)
+    best_seed = dz_seed if (dz_seed and (not it_seed or dz_seed['score'] >= it_seed['score'])) else it_seed
+
+    effective_title_hint = title_hint or _norm_music_text(best_seed['title'] if best_seed else '')
+    effective_artist_hint = artist_hint or _norm_music_text(best_seed['artist'] if best_seed else '')
+    query_norm = _norm_music_text(search_term)
+
+    # Build unique title queries (Deezer keeps "(feat. ...)" which matches Spotify's track naming)
+    title_queries = []
+    for candidate in (
+        dz_seed['title'] if dz_seed else '',
+        it_seed['title'] if it_seed else '',
+        re.sub(r'\s+by\s+.+$', '', raw_query.strip(), flags=re.IGNORECASE).strip(),
+    ):
+        cleaned = (candidate or '').strip()
+        if cleaned and cleaned.lower() not in {q.lower() for q in title_queries}:
+            title_queries.append(cleaned)
+
+    if not title_queries:
+        return None
+
+    all_tracks = []
+    lock = threading.Lock()
+
+    def _worker(q):
+        found = _search_statsfm_tracks(q)
+        if found:
+            with lock:
+                all_tracks.extend(found)
+
+    threads = [threading.Thread(target=_worker, args=(q,), daemon=True) for q in title_queries[:3]]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=3.2)
+
+    seen_ids = set()
+    best = None
+    best_score = -999.0
+
+    for track in all_tracks:
+        if not isinstance(track, dict):
+            continue
+        ext = track.get('externalIds') or {}
+        sp_ids = ext.get('spotify') if isinstance(ext, dict) else None
+        if not isinstance(sp_ids, list) or not sp_ids:
+            continue
+        track_id = sp_ids[0]
+        if not isinstance(track_id, str) or len(track_id) < 16 or track_id in seen_ids:
+            continue
+        seen_ids.add(track_id)
+
+        name = track.get('name') or ''
+        artists_list = track.get('artists') or []
+        artist_names = [a.get('name') for a in artists_list if isinstance(a, dict) and a.get('name')]
+        artist_str = ', '.join(artist_names)
+        popularity = track.get('spotifyPopularity') or 0
+
+        score = _score_track_candidate(
+            query_norm,
+            effective_title_hint,
+            effective_artist_hint,
+            name,
+            artist_str,
+        )
+        # Boost official popular releases over obscure covers/karaoke
+        score += min(100, max(0, popularity)) * 0.42
+
+        if score > best_score:
+            best_score = score
+            best = {
+                'track_id': track_id,
+                'title': name or (best_seed['title'] if best_seed else raw_query),
+                'artist': artist_str or (best_seed['artist'] if best_seed else ''),
+                'score': score,
+            }
+
+    return best if best and best_score >= 30 else None
+
+
+def _lookup_songlink_page(it_seed, dz_seed, yt_video_id=None):
+    """Fetch public song.link page __NEXT_DATA__ (zero API key) for cross-platform URLs."""
+    urls = []
+    if dz_seed and dz_seed.get('id'):
+        urls.append(f"https://song.link/d/{dz_seed['id']}")
+    if it_seed and it_seed.get('id'):
+        urls.append(f"https://song.link/i/{it_seed['id']}")
+    if yt_video_id:
+        urls.append(f'https://song.link/y/{yt_video_id}')
+
+    merged = {}
+    for page_url in urls:
+        html = _http_get_text(page_url, timeout=3.5, max_bytes=300 * 1024)
+        if not html:
+            continue
+        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+        if not m:
+            continue
+        try:
+            nd = json.loads(m.group(1))
+        except Exception:
+            continue
+        sections = (
+            nd.get('props', {})
+            .get('pageProps', {})
+            .get('pageData', {})
+            .get('sections', [])
+        )
+        for sec in sections:
+            if not isinstance(sec, dict):
+                continue
+            for link in sec.get('links', []):
+                if not isinstance(link, dict):
+                    continue
+                plat = link.get('platform')
+                u = link.get('url') or link.get('nativeAppUriDesktop')
+                if plat and u and plat not in merged:
+                    merged[plat] = {'url': u, 'nativeAppUriDesktop': link.get('nativeAppUriDesktop')}
+        if merged:
+            break
+    return merged or None
+
+
+def _search_soundcloud_track(raw_query):
+    search_term, _, _ = _split_song_query(raw_query)
+    if not search_term:
+        return None
+    encoded = urllib.parse.quote_plus(search_term)
+    html = _http_get_text(
+        f'https://soundcloud.com/search/sounds?q={encoded}',
+        timeout=3.0,
+        max_bytes=250 * 1024,
+    )
+    if not html:
+        return None
+
+    skip_prefixes = (
+        '/search', '/pages', '/terms', '/discover', '/upload',
+        '/popular', '/charts', '/people', '/jobs', '/stations', '/pro',
+    )
+    for m in re.finditer(r'<a[^>]+href="(/[a-z0-9_-]+/[a-z0-9_-]+)"', html, re.I):
+        path = m.group(1)
+        if any(path.lower().startswith(p) for p in skip_prefixes):
+            continue
+        return f'https://soundcloud.com{path}'
+    return None
+
+
+def _search_youtube_video(raw_query):
+    search_term, _, _ = _split_song_query(raw_query)
+    if not search_term:
+        return None
+    encoded = urllib.parse.quote_plus(search_term)
+    html = _http_get_text(
+        f'https://www.youtube.com/results?search_query={encoded}',
+        timeout=3.5,
+        max_bytes=2500 * 1024,
+    )
+    if not html:
+        return None
+
+    m = re.search(
+        r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)+)"',
+        html,
+    )
+    if m:
+        vid = m.group(1)
+        try:
+            title = json.loads(f'"{m.group(2)}"')
+        except Exception:
+            title = m.group(2)
+        return {'video_id': vid, 'title': title}
+
+    m2 = re.search(r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"', html)
+    if m2:
+        return {'video_id': m2.group(1), 'title': search_term}
+
+    return None
+
+
+def _search_ddg_url(site_filter, raw_query, url_regex):
+    search_term, _, _ = _split_song_query(raw_query)
+    if not search_term:
+        return None
+    q = urllib.parse.quote_plus(f'site:{site_filter} {search_term}')
+    html = _http_get_text(f'https://html.duckduckgo.com/html/?q={q}', timeout=3.0)
+    if not html:
+        return None
+
+    # Decode DDG redirect parameters (uddg=...) before scanning
+    unquoted = urllib.parse.unquote(html)
+    m = re.search(url_regex, unquoted)
+    return m.group(0) if m else None
+
+
+def _get_music_dir():
+    home = os.path.expanduser('~')
+    user_dirs = os.path.join(home, '.config', 'user-dirs.dirs')
+    if os.path.isfile(user_dirs):
+        try:
+            with open(user_dirs, 'r', encoding='utf-8', errors='replace') as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line.startswith('XDG_MUSIC_DIR='):
+                        val = line.split('=', 1)[1].strip().strip('"').strip("'")
+                        val = val.replace('$HOME', home)
+                        if os.path.isdir(val):
+                            return val
+        except Exception:
+            pass
+    default_music = os.path.join(home, 'Music')
+    return default_music if os.path.isdir(default_music) else None
+
+
+def _search_local_music(raw_query):
+    music_dir = _get_music_dir()
+    if not music_dir:
+        return None
+
+    search_term, title_hint, artist_hint = _split_song_query(raw_query)
+    query_norm = _norm_music_text(search_term)
+    q_words = [w for w in query_norm.split() if len(w) >= 2]
+    if not q_words:
+        return None
+
+    best_path = None
+    best_title = None
+    best_score = 0.0
+    base_depth = music_dir.rstrip(os.sep).count(os.sep)
+    scanned = 0
+
+    for root, dirs, files in os.walk(music_dir):
+        depth = root.rstrip(os.sep).count(os.sep) - base_depth
+        if depth >= 4:
+            dirs[:] = []
+        for fname in files:
+            scanned += 1
+            if scanned > 4000:
+                break
+            stem, ext = os.path.splitext(fname)
+            if ext.lower() not in _AUDIO_EXTS:
+                continue
+            parent = os.path.basename(root) if root != music_dir else ''
+            score = _score_track_candidate(query_norm, title_hint, artist_hint, stem, parent)
+            if score > best_score:
+                best_score = score
+                best_path = os.path.join(root, fname)
+                best_title = stem
+        if scanned > 4000:
+            break
+
+    if best_path and best_score >= 30:
+        uri = pathlib.Path(best_path).as_uri()
+        return {
+            'title': best_title,
+            'artist': '',
+            'uri': uri,
+            'url': uri,
+            'fallback_uri': uri,
+            'platform': 'local',
+            'exact': True,
+        }
+    return None
+
+
+def _build_platform_fallback(platform, raw_query):
+    search_term, _, _ = _split_song_query(raw_query)
+    enc_path = urllib.parse.quote(search_term, safe='')
+    enc_plus = urllib.parse.quote_plus(search_term)
+
+    fallbacks = {
+        'spotify': f'spotify:search:{enc_path}',
+        'youtube_music': f'https://music.youtube.com/search?q={enc_plus}',
+        'youtube': f'https://www.youtube.com/results?search_query={enc_plus}',
+        'tidal': f'https://listen.tidal.com/search?q={enc_plus}',
+        'apple_music': f'https://music.apple.com/search?term={enc_plus}',
+        'deezer': f'https://www.deezer.com/search/{enc_path}',
+        'soundcloud': f'https://soundcloud.com/search?q={enc_plus}',
+        'amazon_music': f'https://music.amazon.com/search/{enc_path}',
+    }
+    return fallbacks.get(platform, f'https://www.youtube.com/results?search_query={enc_plus}')
+
+
+def resolve_song(query, platform='spotify'):
+    raw = (query or '').strip()
+    if not raw:
+        return None
+
+    plat = (platform or 'spotify').strip().lower()
+    if plat == 'local':
+        return _search_local_music(raw)
+
+    fallback_uri = _build_platform_fallback(plat, raw)
+
+    # Direct fast paths for YouTube / YouTube Music
+    if plat in ('youtube', 'youtube_music'):
+        yt = _search_youtube_video(raw)
+        if yt and yt.get('video_id'):
+            vid = yt['video_id']
+            url = (
+                f'https://music.youtube.com/watch?v={vid}'
+                if plat == 'youtube_music'
+                else f'https://www.youtube.com/watch?v={vid}'
+            )
+            return {
+                'title': yt.get('title') or raw,
+                'artist': '',
+                'uri': url,
+                'url': url,
+                'fallback_uri': fallback_uri,
+                'platform': plat,
+                'exact': True,
+            }
+
+        it_seed, dz_seed = _search_seed_tracks(raw)
+        seed = dz_seed if (dz_seed and (not it_seed or dz_seed['score'] >= it_seed['score'])) else it_seed
+        links = _lookup_songlink_page(it_seed, dz_seed)
+        key = 'youtubeMusic' if plat == 'youtube_music' else 'youtube'
+        entry = (links or {}).get(key) or (links or {}).get('youtube')
+        if isinstance(entry, dict) and entry.get('url'):
+            url = entry['url']
+            if plat == 'youtube_music':
+                url = url.replace('www.youtube.com/', 'music.youtube.com/')
+            return {
+                'title': seed['title'] if seed else raw,
+                'artist': seed['artist'] if seed else '',
+                'uri': url,
+                'url': url,
+                'fallback_uri': fallback_uri,
+                'platform': plat,
+                'exact': True,
+            }
+
+        return {
+            'title': raw,
+            'artist': '',
+            'uri': fallback_uri,
+            'url': fallback_uri,
+            'fallback_uri': fallback_uri,
+            'platform': plat,
+            'exact': False,
+        }
+
+    # Direct fast path for SoundCloud
+    if plat == 'soundcloud':
+        sc_url = _search_soundcloud_track(raw)
+        if sc_url:
+            return {
+                'title': raw,
+                'artist': '',
+                'uri': sc_url,
+                'url': sc_url,
+                'fallback_uri': fallback_uri,
+                'platform': 'soundcloud',
+                'exact': True,
+            }
+        return {
+            'title': raw,
+            'artist': '',
+            'uri': fallback_uri,
+            'url': fallback_uri,
+            'fallback_uri': fallback_uri,
+            'platform': 'soundcloud',
+            'exact': False,
+        }
+
+    # Direct fast path for Deezer
+    if plat == 'deezer':
+        dz = _search_deezer_track(raw)
+        if dz and dz.get('id'):
+            url = f"https://www.deezer.com/track/{dz['id']}"
+            return {
+                'title': dz['title'],
+                'artist': dz['artist'],
+                'uri': f"deezer://www.deezer.com/track/{dz['id']}",
+                'url': url,
+                'fallback_uri': fallback_uri,
+                'platform': 'deezer',
+                'exact': True,
+            }
+        return {
+            'title': raw,
+            'artist': '',
+            'uri': fallback_uri,
+            'url': fallback_uri,
+            'fallback_uri': fallback_uri,
+            'platform': 'deezer',
+            'exact': False,
+        }
+
+    # Direct fast path for Apple Music / Cider
+    if plat == 'apple_music':
+        it = _search_itunes_track(raw)
+        if it and it.get('url'):
+            return {
+                'title': it['title'],
+                'artist': it['artist'],
+                'uri': it['url'],
+                'url': it['url'],
+                'fallback_uri': fallback_uri,
+                'platform': 'apple_music',
+                'exact': True,
+            }
+        return {
+            'title': raw,
+            'artist': '',
+            'uri': fallback_uri,
+            'url': fallback_uri,
+            'fallback_uri': fallback_uri,
+            'platform': 'apple_music',
+            'exact': False,
+        }
+
+    # Spotify: iTunes/Deezer seed metadata + stats.fm Spotify track ID resolution
+    it_seed, dz_seed = _search_seed_tracks(raw)
+    seed = dz_seed if (dz_seed and (not it_seed or dz_seed['score'] >= it_seed['score'])) else it_seed
+    title = seed['title'] if seed else raw
+    artist = seed['artist'] if seed else ''
+
+    if plat == 'spotify':
+        sp_match = _resolve_spotify_via_statsfm(raw, it_seed, dz_seed)
+        if sp_match and sp_match.get('track_id'):
+            track_id = sp_match['track_id']
+            return {
+                'title': sp_match['title'] or title,
+                'artist': sp_match['artist'] or artist,
+                'track_id': track_id,
+                'uri': f'spotify:track:{track_id}',
+                'url': f'https://open.spotify.com/track/{track_id}',
+                'fallback_uri': fallback_uri,
+                'platform': 'spotify',
+                'exact': True,
+            }
+
+        return {
+            'title': title,
+            'artist': artist,
+            'uri': fallback_uri,
+            'url': f'https://open.spotify.com/search/{urllib.parse.quote(raw, safe="")}',
+            'fallback_uri': fallback_uri,
+            'platform': 'spotify',
+            'exact': False,
+        }
+
+    # Cross-platform resolution via public song.link page (Tidal, Amazon Music)
+    links = _lookup_songlink_page(it_seed, dz_seed)
+
+    if plat == 'tidal':
+        td_entry = (links or {}).get('tidal') if isinstance(links, dict) else None
+        td_url = td_entry.get('url') if isinstance(td_entry, dict) else None
+        if td_url:
+            m = re.search(r'/track/(\d+)', td_url)
+            tid = m.group(1) if m else None
+            https_url = f'https://listen.tidal.com/track/{tid}' if tid else td_url
+            deep_uri = f'tidal://track/{tid}' if tid else https_url
+            return {
+                'title': title,
+                'artist': artist,
+                'uri': deep_uri,
+                'url': https_url,
+                'fallback_uri': fallback_uri,
+                'platform': 'tidal',
+                'exact': True,
+            }
+
+    if plat == 'amazon_music':
+        am_entry = (links or {}).get('amazonMusic') if isinstance(links, dict) else None
+        am_url = am_entry.get('url') if isinstance(am_entry, dict) else None
+        if am_url:
+            return {
+                'title': title,
+                'artist': artist,
+                'uri': am_url,
+                'url': am_url,
+                'fallback_uri': fallback_uri,
+                'platform': 'amazon_music',
+                'exact': True,
+            }
+
+    return {
+        'title': title,
+        'artist': artist,
+        'uri': fallback_uri,
+        'url': fallback_uri,
+        'fallback_uri': fallback_uri,
+        'platform': plat,
+        'exact': False,
+    }
+
+
 def watch_stdin():
     try:
         for line in sys.stdin:
@@ -915,6 +1643,22 @@ def watch_stdin():
                         emit({'type': 'site_resolved', 'id': rid, 'url': url})
 
                 threading.Thread(target=_run_resolve, daemon=True).start()
+                continue
+
+            if isinstance(msg, dict) and msg.get('cmd') == 'resolve_song':
+                req_id = msg.get('id')
+                query = msg.get('query') or ''
+                platform = msg.get('platform') or 'spotify'
+
+                def _run_resolve_song(rid=req_id, q=query, plat=platform):
+                    try:
+                        result = resolve_song(q, platform=plat)
+                    except Exception:
+                        result = None
+                    if not _stop_event.is_set():
+                        emit({'type': 'song_resolved', 'id': rid, 'result': result})
+
+                threading.Thread(target=_run_resolve_song, daemon=True).start()
     except Exception:
         pass
     finally:

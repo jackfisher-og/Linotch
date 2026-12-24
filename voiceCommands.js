@@ -945,6 +945,639 @@ export function launchUri(uri) {
     }
 }
 
+// --- Music Streaming Apps & Playback Helpers ---
+
+const MPRIS_BUS_PREFIX = 'org.mpris.MediaPlayer2.';
+const MPRIS_OBJ_PATH = '/org/mpris/MediaPlayer2';
+const MPRIS_PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
+
+const MUSIC_SERVICES = [
+    {
+        platform: 'spotify',
+        displayName: 'Spotify',
+        color: '#1db954',
+        aliases: ['spotify', 'spot', 'ncspot'],
+        appQueries: ['spotify', 'com.spotify.client', 'spotify-launcher', 'spot', 'ncspot'],
+        mprisHints: ['spotify', 'spot', 'ncspot'],
+        mprisOpenUri: true,
+        preferNativeUri: true,
+        allowWebFallback: false,
+    },
+    {
+        platform: 'youtube_music',
+        displayName: 'YouTube Music',
+        color: '#ff453a',
+        aliases: ['youtube music', 'yt music', 'ytm', 'pear desktop', 'ytmdesktop'],
+        appQueries: [
+            'youtube music',
+            'pear desktop',
+            'ytmdesktop',
+            'com.github.th_ch.youtube_music',
+            'app.ytmdesktop.ytmdesktop',
+        ],
+        mprisHints: ['youtube-music', 'ytmdesktop', 'pear'],
+        mprisOpenUri: false,
+        preferNativeUri: false,
+        allowWebFallback: false,
+    },
+    {
+        platform: 'tidal',
+        displayName: 'Tidal',
+        color: '#64d2ff',
+        aliases: ['tidal', 'tidal hifi', 'tidal hi-fi'],
+        appQueries: ['tidal', 'tidal-hifi', 'tidal hi-fi', 'com.mastermindzh.tidal-hifi'],
+        mprisHints: ['tidal'],
+        mprisOpenUri: false,
+        preferNativeUri: false,
+        allowWebFallback: false,
+    },
+    {
+        platform: 'apple_music',
+        displayName: 'Apple Music',
+        color: '#fa2d48',
+        aliases: ['apple music', 'cider', 'itunes'],
+        appQueries: ['apple music', 'cider', 'sh.cider.cider'],
+        mprisHints: ['cider', 'apple'],
+        mprisOpenUri: false,
+        preferNativeUri: false,
+        allowWebFallback: false,
+    },
+    {
+        platform: 'deezer',
+        displayName: 'Deezer',
+        color: '#bf5af2',
+        aliases: ['deezer'],
+        appQueries: ['deezer', 'deezer-enhanced', 'dev.aunetx.deezer'],
+        mprisHints: ['deezer'],
+        mprisOpenUri: false,
+        preferNativeUri: false,
+        allowWebFallback: false,
+    },
+    {
+        platform: 'soundcloud',
+        displayName: 'SoundCloud',
+        color: '#ff9f0a',
+        aliases: ['soundcloud', 'sound cloud'],
+        appQueries: ['soundcloud'],
+        mprisHints: ['soundcloud'],
+        mprisOpenUri: false,
+        preferNativeUri: false,
+        allowWebFallback: false,
+    },
+    {
+        platform: 'amazon_music',
+        displayName: 'Amazon Music',
+        color: '#5ac8fa',
+        aliases: ['amazon music'],
+        appQueries: ['amazon music'],
+        mprisHints: ['amazon'],
+        mprisOpenUri: false,
+        preferNativeUri: false,
+        allowWebFallback: false,
+    },
+    {
+        platform: 'youtube',
+        displayName: 'YouTube',
+        color: '#ff453a',
+        aliases: ['youtube', 'yt', 'freetube', 'vacuumtube'],
+        appQueries: ['youtube', 'freetube', 'io.freetubeapp.freetube', 'vacuumtube'],
+        mprisHints: ['freetube'],
+        mprisOpenUri: false,
+        preferNativeUri: false,
+        allowWebFallback: true,
+    },
+];
+
+const LOCAL_MUSIC_PLAYERS = [
+    {
+        platform: 'local',
+        displayName: 'Rhythmbox',
+        color: '#30d158',
+        aliases: ['rhythmbox'],
+        appQueries: ['rhythmbox'],
+        mprisHints: ['rhythmbox'],
+        mprisOpenUri: true,
+        isLocal: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'VLC',
+        color: '#ff9f0a',
+        aliases: ['vlc', 'vlc media player'],
+        appQueries: ['vlc'],
+        mprisHints: ['vlc'],
+        mprisOpenUri: true,
+        isLocal: true,
+        youtubeFallback: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'mpv',
+        color: '#bf5af2',
+        aliases: ['mpv'],
+        appQueries: ['mpv'],
+        mprisHints: ['mpv'],
+        mprisOpenUri: true,
+        isLocal: true,
+        youtubeFallback: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Celluloid',
+        color: '#3b9eff',
+        aliases: ['celluloid'],
+        appQueries: ['celluloid'],
+        mprisHints: ['celluloid'],
+        mprisOpenUri: true,
+        isLocal: true,
+        youtubeFallback: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Strawberry',
+        color: '#ff453a',
+        aliases: ['strawberry'],
+        appQueries: ['strawberry'],
+        mprisHints: ['strawberry'],
+        mprisOpenUri: true,
+        isLocal: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Amberol',
+        color: '#5ac8fa',
+        aliases: ['amberol'],
+        appQueries: ['amberol'],
+        mprisHints: ['amberol'],
+        mprisOpenUri: false,
+        isLocal: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Elisa',
+        color: '#64d2ff',
+        aliases: ['elisa'],
+        appQueries: ['elisa'],
+        mprisHints: ['elisa'],
+        mprisOpenUri: true,
+        isLocal: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Lollypop',
+        color: '#ff375f',
+        aliases: ['lollypop'],
+        appQueries: ['lollypop'],
+        mprisHints: ['lollypop'],
+        mprisOpenUri: false,
+        isLocal: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Audacious',
+        color: '#30d158',
+        aliases: ['audacious'],
+        appQueries: ['audacious'],
+        mprisHints: ['audacious'],
+        mprisOpenUri: true,
+        isLocal: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Clementine',
+        color: '#ff9f0a',
+        aliases: ['clementine'],
+        appQueries: ['clementine'],
+        mprisHints: ['clementine'],
+        mprisOpenUri: true,
+        isLocal: true,
+    },
+    {
+        platform: 'local',
+        displayName: 'Gapless',
+        color: '#30d158',
+        aliases: ['gapless', 'g4music'],
+        appQueries: ['gapless', 'g4music'],
+        mprisHints: ['g4music', 'gapless'],
+        mprisOpenUri: false,
+        isLocal: true,
+    },
+];
+
+const EXTRA_KNOWN_MUSIC_APPS = new Set([
+    'pandora',
+    'qobuz',
+    'bandcamp',
+    'plexamp',
+    'foobar',
+    'foobar2000',
+    'cmus',
+    'deadbeef',
+    'feishin',
+    'supersonic',
+    'sonixd',
+]);
+
+function findMusicServiceSpec(rawApp) {
+    const norm = normalizeAppText(rawApp);
+    if (!norm)
+        return null;
+    const compact = norm.replace(/\s+/g, '');
+
+    for (const spec of [...MUSIC_SERVICES, ...LOCAL_MUSIC_PLAYERS]) {
+        for (const alias of spec.aliases) {
+            const aliasNorm = normalizeAppText(alias);
+            if (norm === aliasNorm || compact === aliasNorm.replace(/\s+/g, ''))
+                return spec;
+        }
+    }
+
+    if (compact.length >= 5) {
+        for (const spec of [...MUSIC_SERVICES, ...LOCAL_MUSIC_PLAYERS]) {
+            for (const alias of spec.aliases) {
+                const aliasCompact = normalizeAppText(alias).replace(/\s+/g, '');
+                if (aliasCompact.length >= 5 && editDistance(compact, aliasCompact) <= 1)
+                    return spec;
+            }
+        }
+    }
+
+    return null;
+}
+
+function isAudioDesktopApp(appInfo) {
+    if (!appInfo)
+        return false;
+    try {
+        const cats = (typeof appInfo.get_categories === 'function' ? appInfo.get_categories() : '') ?? '';
+        return /\b(?:Audio|Music|Player|AudioVideo)\b/i.test(cats);
+    } catch (_e) {
+        return false;
+    }
+}
+
+function isRecognizedMusicTarget(rawApp) {
+    const norm = normalizeAppText(rawApp);
+    if (!norm)
+        return false;
+    if (findMusicServiceSpec(norm))
+        return true;
+    if (EXTRA_KNOWN_MUSIC_APPS.has(norm) || EXTRA_KNOWN_MUSIC_APPS.has(norm.replace(/\s+/g, '')))
+        return true;
+    const installed = findInstalledApp(rawApp);
+    return isAudioDesktopApp(installed);
+}
+
+function findInstalledAppForSpec(spec) {
+    if (!spec)
+        return null;
+    for (const q of spec.appQueries) {
+        const app = findInstalledApp(q);
+        if (app)
+            return app;
+    }
+    return null;
+}
+
+function isSpecRunning(spec) {
+    if (!spec)
+        return false;
+    for (const q of spec.appQueries) {
+        if (findRunningApp(q))
+            return true;
+    }
+    return false;
+}
+
+function resolveMusicAppTarget(requestedApp) {
+    // 1. Explicit app requested ("Play X on Spotify")
+    if (requestedApp) {
+        const spec = findMusicServiceSpec(requestedApp);
+        if (spec) {
+            const appInfo = findInstalledAppForSpec(spec);
+            if (appInfo) {
+                return {
+                    spec,
+                    appInfo,
+                    displayName: appInfo.get_name?.() || spec.displayName,
+                    platform: spec.platform,
+                    color: spec.color ?? '#30d158',
+                    isLocal: Boolean(spec.isLocal),
+                };
+            }
+            if (spec.allowWebFallback) {
+                return {
+                    spec,
+                    appInfo: null,
+                    displayName: spec.displayName,
+                    platform: spec.platform,
+                    color: spec.color ?? '#ff453a',
+                    isLocal: false,
+                };
+            }
+            return {
+                missing: true,
+                displayName: spec.displayName,
+            };
+        }
+
+        // Unknown service name — check if it matches any installed app (e.g. a custom music player)
+        const installed = findInstalledApp(requestedApp);
+        if (installed) {
+            return {
+                spec: {
+                    platform: 'local',
+                    displayName: installed.get_name?.() || requestedApp,
+                    color: '#30d158',
+                    mprisHints: [normalizeAppText(installed.get_name?.() || requestedApp)],
+                    mprisOpenUri: true,
+                    isLocal: true,
+                },
+                appInfo: installed,
+                displayName: installed.get_name?.() || requestedApp,
+                platform: 'local',
+                color: '#30d158',
+                isLocal: true,
+            };
+        }
+
+        const pretty = requestedApp.charAt(0).toUpperCase() + requestedApp.slice(1);
+        return {
+            missing: true,
+            displayName: pretty,
+        };
+    }
+
+    // 2. No app specified ("Play Bohemian Rhapsody") — pick running music app first, then installed
+    const streamingApps = MUSIC_SERVICES.filter(s => s.platform !== 'youtube');
+    const allCandidates = [...streamingApps, ...LOCAL_MUSIC_PLAYERS];
+
+    for (const spec of allCandidates) {
+        if (isSpecRunning(spec)) {
+            const appInfo = findInstalledAppForSpec(spec);
+            if (appInfo) {
+                return {
+                    spec,
+                    appInfo,
+                    displayName: appInfo.get_name?.() || spec.displayName,
+                    platform: spec.platform,
+                    color: spec.color ?? '#30d158',
+                    isLocal: Boolean(spec.isLocal),
+                };
+            }
+        }
+    }
+
+    for (const spec of allCandidates) {
+        const appInfo = findInstalledAppForSpec(spec);
+        if (appInfo) {
+            return {
+                spec,
+                appInfo,
+                displayName: appInfo.get_name?.() || spec.displayName,
+                platform: spec.platform,
+                color: spec.color ?? '#30d158',
+                isLocal: Boolean(spec.isLocal),
+            };
+        }
+    }
+
+    return null;
+}
+
+function findMatchingMprisBus(hints, callback) {
+    if (!Array.isArray(hints) || hints.length === 0) {
+        callback(null);
+        return;
+    }
+
+    try {
+        Gio.DBus.session.call(
+            'org.freedesktop.DBus',
+            '/org/freedesktop/DBus',
+            'org.freedesktop.DBus',
+            'ListNames',
+            null,
+            GLib.VariantType.new('(as)'),
+            Gio.DBusCallFlags.NONE,
+            1500,
+            null,
+            (conn, res) => {
+                try {
+                    const reply = conn.call_finish(res);
+                    const [names] = reply.deepUnpack();
+                    const lowerHints = hints.map(h => h.toLowerCase()).filter(Boolean);
+                    for (const name of names) {
+                        if (!name.startsWith(MPRIS_BUS_PREFIX))
+                            continue;
+                        const suffix = name.slice(MPRIS_BUS_PREFIX.length).toLowerCase();
+                        if (lowerHints.some(h => suffix === h || suffix.startsWith(`${h}.`) || suffix.includes(h))) {
+                            callback(name);
+                            return;
+                        }
+                    }
+                    callback(null);
+                } catch (_e) {
+                    callback(null);
+                }
+            }
+        );
+    } catch (_e) {
+        callback(null);
+    }
+}
+
+function callMprisOpenUri(busName, uri, callback) {
+    try {
+        Gio.DBus.session.call(
+            busName,
+            MPRIS_OBJ_PATH,
+            MPRIS_PLAYER_IFACE,
+            'OpenUri',
+            new GLib.Variant('(s)', [uri]),
+            null,
+            Gio.DBusCallFlags.NONE,
+            3000,
+            null,
+            (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                    callback?.(true);
+                } catch (_e) {
+                    callback?.(false);
+                }
+            }
+        );
+    } catch (_e) {
+        callback?.(false);
+    }
+}
+
+function callMprisPlay(busName) {
+    try {
+        Gio.DBus.session.call(
+            busName,
+            MPRIS_OBJ_PATH,
+            MPRIS_PLAYER_IFACE,
+            'Play',
+            null,
+            null,
+            Gio.DBusCallFlags.NONE,
+            2000,
+            null,
+            null
+        );
+    } catch (_e) {
+        // Ignore
+    }
+}
+
+function isMprisAlreadyPlayingTrack(busName, trackId, callback) {
+    if (!trackId) {
+        callback(false);
+        return;
+    }
+
+    try {
+        Gio.DBus.session.call(
+            busName,
+            MPRIS_OBJ_PATH,
+            'org.freedesktop.DBus.Properties',
+            'GetAll',
+            new GLib.Variant('(s)', [MPRIS_PLAYER_IFACE]),
+            GLib.VariantType.new('(a{sv})'),
+            Gio.DBusCallFlags.NONE,
+            1500,
+            null,
+            (conn, res) => {
+                try {
+                    const reply = conn.call_finish(res);
+                    const [props] = reply.deepUnpack();
+                    const status = props?.PlaybackStatus?.deepUnpack?.() ?? props?.PlaybackStatus;
+                    const meta = props?.Metadata?.deepUnpack?.() ?? props?.Metadata;
+                    const curTrackId =
+                        meta?.['mpris:trackid']?.deepUnpack?.() ??
+                        meta?.['mpris:trackid'] ??
+                        '';
+                    const sameTrack =
+                        typeof curTrackId === 'string' && curTrackId.includes(trackId);
+                    callback(sameTrack && status === 'Playing');
+                } catch (_e) {
+                    callback(false);
+                }
+            }
+        );
+    } catch (_e) {
+        callback(false);
+    }
+}
+
+function launchMusicAppWithUri(appInfo, uri, webUrl) {
+    if (appInfo) {
+        const cmdline = appInfo.get_commandline?.() ?? '';
+        const isChromiumPwaWithoutUriArg =
+            cmdline.includes('--app-id=') && !/%[uU]/.test(cmdline);
+
+        if (uri && appInfo.supports_uris?.() && !isChromiumPwaWithoutUriArg) {
+            try {
+                const context = global.create_app_launch_context(0, -1);
+                appInfo.launch_uris([uri], context);
+                return true;
+            } catch (_e) {
+                // Fall through to web URL / plain app launch
+            }
+        }
+
+        if (webUrl && /^https?:\/\//i.test(webUrl)) {
+            if (launchUri(webUrl))
+                return true;
+        }
+
+        return launchInstalledApp(appInfo);
+    }
+
+    return launchUri(webUrl || uri);
+}
+
+function playResolvedTrack(target, resolved, ctx) {
+    const primaryUri = target.spec.preferNativeUri
+        ? (resolved.uri || resolved.url)
+        : (resolved.url || resolved.uri);
+    const webUrl = resolved.url && /^https?:\/\//i.test(resolved.url) ? resolved.url : null;
+
+    const shortTitle = (resolved.title || '').length > 26
+        ? `${resolved.title.slice(0, 25)}…`
+        : (resolved.title || 'Playing');
+
+    const notifyPlaying = () => {
+        ctx.showToast({
+            iconName: 'audio-x-generic-symbolic',
+            label: target.displayName,
+            value: shortTitle,
+            color: target.color ?? '#30d158',
+        });
+    };
+
+    if (target.spec.mprisOpenUri && resolved.exact && primaryUri) {
+        findMatchingMprisBus(target.spec.mprisHints, busName => {
+            if (busName) {
+                callMprisOpenUri(busName, primaryUri, ok => {
+                    if (ok) {
+                        ctx.scheduleDelayed?.(450, () => callMprisPlay(busName));
+                    } else {
+                        launchMusicAppWithUri(target.appInfo, primaryUri, webUrl);
+                    }
+                    notifyPlaying();
+                });
+                return;
+            }
+
+            // App is not yet running: launch it and trigger MPRIS OpenUri once it finishes booting
+            launchMusicAppWithUri(target.appInfo, primaryUri, webUrl);
+            notifyPlaying();
+
+            const ensurePlayingOnBus = (readyBus, retriesLeft) => {
+                isMprisAlreadyPlayingTrack(
+                    readyBus,
+                    resolved.track_id || '',
+                    alreadyPlaying => {
+                        if (alreadyPlaying)
+                            return;
+                        callMprisOpenUri(readyBus, primaryUri, ok => {
+                            if (ok)
+                                ctx.scheduleDelayed?.(450, () => callMprisPlay(readyBus));
+                            if (retriesLeft > 0) {
+                                ctx.scheduleDelayed?.(1800, () =>
+                                    ensurePlayingOnBus(readyBus, retriesLeft - 1)
+                                );
+                            }
+                        });
+                    }
+                );
+            };
+
+            let attempts = 0;
+            const maxAttempts = 24;
+            const pollForBus = () => {
+                attempts++;
+                findMatchingMprisBus(target.spec.mprisHints, readyBus => {
+                    if (readyBus) {
+                        ctx.scheduleDelayed?.(1000, () => ensurePlayingOnBus(readyBus, 1));
+                        return;
+                    }
+                    if (attempts < maxAttempts)
+                        ctx.scheduleDelayed?.(550, pollForBus);
+                });
+            };
+            ctx.scheduleDelayed?.(900, pollForBus);
+        });
+        return;
+    }
+
+    launchMusicAppWithUri(target.appInfo, primaryUri, webUrl);
+    notifyPlaying();
+}
+
 // --- Command Parser ---
 
 function escapeRegex(str) {
@@ -1251,6 +1884,29 @@ export function parseVoiceCommand(transcript, wakeWord = 'assistant') {
     if (/^(?:switch|next|change)\s+(?:the\s+)?(?:player|audio\s+player|media\s+player)$/.test(lower))
         return {type: 'media', action: 'switch_player'};
 
+    // 15b. Play Specific Song ("Play Bohemian Rhapsody on Spotify", "Play Blinding Lights")
+    const playSongMatch = cleaned.match(/^play\s+(.+)$/i);
+    if (playSongMatch) {
+        const body = playSongMatch[1]
+            .replace(/^(?:the\s+)?(?:song|track)\s+/i, '')
+            .replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '')
+            .trim();
+        if (body && !/^(?:next|previous|last|first|again|pause|music)$/i.test(body)) {
+            const onAppMatch = body.match(/^(.+)\s+(?:on|in|using)\s+(.+)$/i);
+            if (onAppMatch) {
+                const songPart = onAppMatch[1]
+                    .replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '')
+                    .trim();
+                const appPart = onAppMatch[2]
+                    .replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '')
+                    .trim();
+                if (songPart && appPart && isRecognizedMusicTarget(appPart))
+                    return {type: 'play_song', query: songPart, app: appPart};
+            }
+            return {type: 'play_song', query: body, app: null};
+        }
+    }
+
     // 16. Open App / Folder / Website ("Open Firefox", "Open Downloads", "Open YouTube")
     const openMatch = cleaned.match(/^(?:open(?:\s+up)?|launch)[,:\s]+(.+)$/i);
     if (openMatch) {
@@ -1450,6 +2106,49 @@ export function executeVoiceCommand(cmd, ctx) {
 
         const installed = findInstalledApp(cmd.target);
         ctx.showSpotlightStatus(installed ? 'App is not running' : 'App is unavailable');
+        return;
+    }
+
+    case 'play_song': {
+        const target = resolveMusicAppTarget(cmd.app);
+        if (!target) {
+            ctx.showSpotlightStatus('No music app installed');
+            return;
+        }
+        if (target.missing) {
+            ctx.showSpotlightStatus(`${target.displayName} is not installed`);
+            return;
+        }
+        if (!ctx.resolveSong) {
+            ctx.showSpotlightStatus('Song lookup unavailable');
+            return;
+        }
+
+        ctx.showSpotlightStatus(`Finding song on ${target.displayName}…`);
+        ctx.resolveSong(cmd.query, target.platform, resolved => {
+            if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                return;
+
+            if (resolved && (resolved.uri || resolved.url)) {
+                ctx.closeSpotlight(() => playResolvedTrack(target, resolved, ctx));
+                return;
+            }
+
+            // Local players like VLC/mpv can optionally stream via YouTube if not found in ~/Music
+            if (target.isLocal && target.spec.youtubeFallback) {
+                ctx.resolveSong(cmd.query, 'youtube', ytResolved => {
+                    if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                        return;
+                    if (ytResolved && ytResolved.exact && ytResolved.url)
+                        ctx.closeSpotlight(() => playResolvedTrack(target, ytResolved, ctx));
+                    else
+                        ctx.showSpotlightStatus('Song not found');
+                });
+                return;
+            }
+
+            ctx.showSpotlightStatus('Song not found');
+        });
         return;
     }
 
