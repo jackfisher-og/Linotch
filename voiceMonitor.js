@@ -7,6 +7,8 @@ export class VoiceMonitor {
         this._callbacks = callbacks ?? {};
         this._destroyed = false;
         this._active = false;
+        this._mode = 'command';
+        this._restartTimeoutId = null;
 
         this._proc = null;
         this._stdinStream = null;
@@ -22,21 +24,57 @@ export class VoiceMonitor {
         return this._active;
     }
 
-    start() {
-        if (this._destroyed || this._active)
+    get mode() {
+        return this._mode;
+    }
+
+    start(mode = 'command') {
+        if (this._destroyed)
             return;
 
+        const normalized = mode === 'wake' ? 'wake' : 'command';
+        if (this._active) {
+            this.setMode(normalized);
+            return;
+        }
+
+        this._mode = normalized;
         this._active = true;
+        this._clearRestartTimeout();
         this._spawnHelper();
     }
 
+    setMode(mode) {
+        const normalized = mode === 'wake' ? 'wake' : 'command';
+        if (this._mode === normalized)
+            return;
+
+        this._mode = normalized;
+        if (this._active && this._stdinStream) {
+            const payload = `${JSON.stringify({cmd: 'set_mode', mode: normalized})}\n`;
+            try {
+                this._stdinStream.write_all(this._encoder.encode(payload), null);
+            } catch (_e) {
+                // Ignore if helper is restarting
+            }
+        }
+    }
+
     stop() {
+        this._clearRestartTimeout();
         if (!this._active && !this._proc)
             return;
 
         this._active = false;
         this._failPendingResolves();
         this._teardownHelper();
+    }
+
+    _clearRestartTimeout() {
+        if (this._restartTimeoutId) {
+            GLib.Source.remove(this._restartTimeoutId);
+            this._restartTimeoutId = null;
+        }
     }
 
     destroy() {
@@ -84,7 +122,7 @@ export class VoiceMonitor {
             const launcher = new Gio.SubprocessLauncher({
                 flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE,
             });
-            this._proc = launcher.spawnv(['python3', '-Bu', helperPath]);
+            this._proc = launcher.spawnv(['python3', '-Bu', helperPath, '--mode', this._mode]);
         } catch (e) {
             this._active = false;
             this._callbacks?.onError?.(`Voice helper launch failed: ${e.message}`);
@@ -105,6 +143,19 @@ export class VoiceMonitor {
                 this._proc = null;
                 this._stdinStream = null;
                 this._stdoutStream = null;
+                if (this._active && !this._destroyed) {
+                    this._clearRestartTimeout();
+                    this._restartTimeoutId = GLib.timeout_add(
+                        GLib.PRIORITY_DEFAULT,
+                        2000,
+                        () => {
+                            this._restartTimeoutId = null;
+                            if (this._active && !this._destroyed && !this._proc)
+                                this._spawnHelper();
+                            return GLib.SOURCE_REMOVE;
+                        }
+                    );
+                }
             }
         });
 
@@ -197,8 +248,13 @@ export class VoiceMonitor {
             this._callbacks?.onSpeechStart?.();
             break;
         case 'transcript':
-            if (typeof msg.text === 'string' && msg.text.trim().length > 0)
-                this._callbacks?.onTranscript?.(msg.text);
+            if (typeof msg.text === 'string' && msg.text.trim().length > 0) {
+                const alts =
+                    Array.isArray(msg.alternatives) && msg.alternatives.length > 0
+                        ? msg.alternatives
+                        : [msg.text];
+                this._callbacks?.onTranscript?.(msg.text, msg.mode ?? this._mode, alts);
+            }
             break;
         case 'site_resolved': {
             const cb = this._pendingSiteResolves.get(msg.id);

@@ -748,6 +748,190 @@ export function launchInstalledApp(appInfo) {
     }
 }
 
+function scoreWindowAppCandidate(query, {name, id, wmClass, wmInstance}) {
+    const qCompact = query.replace(/\s+/g, '');
+    const qWords = query.split(' ').filter(Boolean);
+    if (!qCompact)
+        return 0;
+
+    const normName = normalizeAppText(name);
+    const normNameCompact = normName.replace(/\s+/g, '');
+    if (normName && (normName === query || normNameCompact === qCompact))
+        return 100;
+
+    if (qCompact.length >= 2) {
+        for (const rawTok of [wmClass, wmInstance, ...extractIdTokens(id)]) {
+            const tok = normalizeAppText(rawTok);
+            if (tok && (tok === query || tok.replace(/\s+/g, '') === qCompact))
+                return 93;
+        }
+
+        if (normName) {
+            const targetWords = normName.split(' ').filter(Boolean);
+            const seqIdx = hasWholeWordSequence(targetWords, qWords);
+            if (seqIdx === 0)
+                return 88;
+            if (seqIdx > 0)
+                return 84;
+            if (qWords.length > 1 && qWords.every(w => targetWords.includes(w)))
+                return 80;
+        }
+    }
+
+    if (qCompact.length >= 5) {
+        const maxDist = qCompact.length >= 9 ? 2 : 1;
+        const targets = [
+            normNameCompact,
+            normalizeAppText(wmClass).replace(/\s+/g, ''),
+            normalizeAppText(wmInstance).replace(/\s+/g, ''),
+        ];
+        for (const targetCompact of targets) {
+            if (!targetCompact)
+                continue;
+            const d = editDistance(qCompact, targetCompact);
+            if (d <= maxDist)
+                return d === 1 ? 64 : 60;
+        }
+    }
+
+    return 0;
+}
+
+export function findRunningApp(rawQuery) {
+    const variants = buildQueryVariants(rawQuery);
+    if (variants.length === 0)
+        return null;
+
+    const appSystem = Shell.AppSystem.get_default();
+    const runningApps = appSystem?.get_running?.() ?? [];
+
+    let bestMatch = null;
+    let bestScore = 0;
+
+    for (let vi = 0; vi < variants.length; vi++) {
+        const query = variants[vi];
+        const variantPenalty = vi * 0.5;
+
+        for (const shellApp of runningApps) {
+            const appInfo = shellApp.get_app_info?.();
+            let rawScore = appInfo ? scoreAppForQuery(query, appInfo) : 0;
+
+            const windows = shellApp.get_windows?.() ?? [];
+            const firstWin = windows[0] ?? null;
+            const fallbackScore = scoreWindowAppCandidate(query, {
+                name: shellApp.get_name?.() ?? '',
+                id: shellApp.get_id?.() ?? '',
+                wmClass: firstWin?.get_wm_class?.() ?? '',
+                wmInstance: firstWin?.get_wm_class_instance?.() ?? '',
+            });
+            rawScore = Math.max(rawScore, fallbackScore);
+
+            if (rawScore <= 0)
+                continue;
+
+            const score = rawScore - variantPenalty;
+            if (score > bestScore) {
+                bestScore = score;
+                bestMatch = {
+                    shellApp,
+                    name: shellApp.get_name?.() || appInfo?.get_name?.() || rawQuery,
+                };
+            }
+        }
+    }
+
+    if (bestMatch)
+        return bestMatch;
+
+    // Fallback: match running windows not associated with a desktop Shell.App
+    const windowTracker = Shell.WindowTracker.get_default?.();
+    const allWindows = global.display?.list_all_windows?.() ?? [];
+    const grouped = new Map();
+
+    for (const win of allWindows) {
+        if (win.window_type !== Meta.WindowType.NORMAL)
+            continue;
+        if (windowTracker?.get_window_app?.(win))
+            continue;
+        const wmClass = win.get_wm_class?.() ?? '';
+        const wmInstance = win.get_wm_class_instance?.() ?? '';
+        const title = win.get_title?.() ?? '';
+        const key = (wmClass || wmInstance || title).toLowerCase();
+        if (!key)
+            continue;
+        if (!grouped.has(key))
+            grouped.set(key, {wmClass, wmInstance, title, windows: []});
+        grouped.get(key).windows.push(win);
+    }
+
+    for (let vi = 0; vi < variants.length; vi++) {
+        const query = variants[vi];
+        const variantPenalty = vi * 0.5;
+        for (const entry of grouped.values()) {
+            const rawScore = scoreWindowAppCandidate(query, {
+                name: entry.title,
+                id: '',
+                wmClass: entry.wmClass,
+                wmInstance: entry.wmInstance,
+            });
+            if (rawScore <= 0)
+                continue;
+            const score = rawScore - variantPenalty;
+            if (score > bestScore) {
+                bestScore = score;
+                bestMatch = {
+                    shellApp: null,
+                    windows: entry.windows,
+                    name: entry.wmClass || entry.title || rawQuery,
+                };
+            }
+        }
+    }
+
+    return bestMatch;
+}
+
+export function closeRunningApp(match) {
+    if (!match)
+        return false;
+
+    const now = global.get_current_time();
+    if (match.shellApp) {
+        try {
+            const windows = match.shellApp.get_windows?.() ?? [];
+            if (windows.length > 0) {
+                for (const win of windows) {
+                    try {
+                        win.delete(now);
+                    } catch (_e) {
+                        // Continue closing remaining windows
+                    }
+                }
+                return true;
+            }
+            if (typeof match.shellApp.request_quit === 'function')
+                return Boolean(match.shellApp.request_quit());
+        } catch (_e) {
+            return false;
+        }
+    }
+
+    if (match.windows?.length > 0) {
+        let closed = false;
+        for (const win of match.windows) {
+            try {
+                win.delete(now);
+                closed = true;
+            } catch (_e) {
+                // Ignore
+            }
+        }
+        return closed;
+    }
+
+    return false;
+}
+
 export function launchUri(uri) {
     if (!uri)
         return false;
@@ -763,15 +947,60 @@ export function launchUri(uri) {
 
 // --- Command Parser ---
 
+const WAKE_WORD_PREFIX_RE =
+    /(?:^|\b)(?:hey|hi|ok|okay)[,\s]+assistant\b[,:\s-]*(.*)$/i;
+
+export function parseWakeWord(transcript) {
+    if (!transcript || typeof transcript !== 'string')
+        return null;
+
+    const cleaned = transcript
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (!cleaned)
+        return null;
+
+    const direct = cleaned.match(WAKE_WORD_PREFIX_RE);
+    if (direct) {
+        return {
+            matched: true,
+            remainder: (direct[1] ?? '').replace(/^[\s,.:;!?-]+|[\s.!?]+$/g, '').trim(),
+        };
+    }
+
+    return null;
+}
+
+export function findWakeWordInAlternatives(alternatives) {
+    if (!Array.isArray(alternatives))
+        return null;
+
+    for (const alt of alternatives) {
+        const match = parseWakeWord(alt);
+        if (match)
+            return match;
+    }
+    return null;
+}
+
 function cleanTranscript(transcript) {
     if (!transcript || typeof transcript !== 'string')
         return '';
 
-    return transcript
+    let text = transcript
         .replace(/\[[^\]]*\]/g, ' ')
         .replace(/\([^)]*\)/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
+        .trim();
+
+    const wake = parseWakeWord(text);
+    if (wake && wake.remainder)
+        text = wake.remainder;
+
+    return text
         .replace(/^(?:(?:hey|ok|okay|please|can you|could you|would you)[, ]+)+/i, '')
         .replace(/[.!?]+$/g, '')
         .trim();
@@ -798,6 +1027,10 @@ export function parseVoiceCommand(transcript) {
         return null;
 
     const lower = cleaned.toLowerCase();
+
+    // 0. Cancel / dismiss assistant ("nevermind", "never mind", "open... nevermind")
+    if (/\bnever\s*mind\b/i.test(lower))
+        return {type: 'cancel_assistant'};
 
     // 1. Calculator ("Calculate 24 times 17", "What is 15 percent of 200")
     const calcMatch = cleaned.match(/^(?:calculate|compute|what\s+is|what's|whats)\s+(.+)$/i);
@@ -1021,6 +1254,14 @@ export function parseVoiceCommand(transcript) {
             return {type: 'open', target};
     }
 
+    // 17. Close Running App ("Close Firefox", "Quit Spotify")
+    const closeMatch = cleaned.match(/^(?:close|quit|exit)[,:\s]+(.+)$/i);
+    if (closeMatch) {
+        const target = closeMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        if (target && normalizeAppText(target).length > 0)
+            return {type: 'close_app', target};
+    }
+
     return null;
 }
 
@@ -1128,6 +1369,10 @@ export function executeVoiceCommand(cmd, ctx) {
         return;
 
     switch (cmd.type) {
+    case 'cancel_assistant':
+        ctx.dismissSpotlight?.();
+        return;
+
     case 'calculate':
         ctx.showSpotlightStatus(cmd.result.formatted);
         return;
@@ -1179,6 +1424,26 @@ export function executeVoiceCommand(cmd, ctx) {
             else
                 ctx.showSpotlightStatus('App is unavailable');
         });
+        return;
+    }
+
+    case 'close_app': {
+        const runningMatch = findRunningApp(cmd.target);
+        if (runningMatch) {
+            ctx.closeSpotlight(() => {
+                closeRunningApp(runningMatch);
+                ctx.showToast({
+                    iconName: 'window-close-symbolic',
+                    label: runningMatch.name,
+                    value: 'Closed',
+                    color: '#ff453a',
+                });
+            });
+            return;
+        }
+
+        const installed = findInstalledApp(cmd.target);
+        ctx.showSpotlightStatus(installed ? 'App is not running' : 'App is unavailable');
         return;
     }
 

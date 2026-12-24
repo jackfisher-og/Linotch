@@ -21,6 +21,7 @@ import {StatsMonitor} from './statsMonitor.js';
 import {StatusMonitor} from './statusMonitor.js';
 import {
     executeVoiceCommand,
+    findWakeWordInAlternatives,
     formatTimerDuration,
     parseVoiceCommand,
 } from './voiceCommands.js';
@@ -4362,6 +4363,7 @@ export default class LinotchExtension extends Extension {
         this._idleWidthKey = this._settings.get_string('idle-width') || 'default';
         this._mascotShape = this._settings.get_string('mascot-shape') || 'rectangle';
         this._use12HourTime = this._settings.get_boolean('use-12-hour-time');
+        this._wakeWordEnabled = this._settings.get_boolean('wake-word-enabled');
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._instances = new Map();
         this._shelfOwner = null;
@@ -4395,6 +4397,10 @@ export default class LinotchExtension extends Extension {
         this._timeFormatChangedId = this._settings.connect(
             'changed::use-12-hour-time',
             () => this._applyTimeFormat()
+        );
+        this._wakeWordChangedId = this._settings.connect(
+            'changed::wake-word-enabled',
+            () => this._applyWakeWordEnabled()
         );
 
         this._monitorsChangedId = Main.layoutManager.connect(
@@ -4481,8 +4487,8 @@ export default class LinotchExtension extends Extension {
                 const active = this._getMascotSpotlightInstance();
                 active?.setVoiceStatus(null);
             },
-            onTranscript: text => {
-                this._handleVoiceTranscript(text);
+            onTranscript: (text, mode, alternatives) => {
+                this._handleVoiceTranscript(text, mode, alternatives);
             },
             onError: message => {
                 console.warn(`Linotch voice: ${message}`);
@@ -4532,13 +4538,52 @@ export default class LinotchExtension extends Extension {
         return null;
     }
 
-    _handleVoiceTranscript(text) {
-        if (this._getMascotSpotlightInstance()?.isMascotWinking)
+    _handleVoiceTranscript(text, mode = 'command', alternatives = null) {
+        const active = this._getMascotSpotlightInstance();
+        if (active?.isMascotWinking)
             return;
 
+        const candidates =
+            Array.isArray(alternatives) && alternatives.length > 0 ? alternatives : [text];
+
+        if (!active) {
+            if (!this._wakeWordEnabled)
+                return;
+
+            const wake = findWakeWordInAlternatives(candidates);
+            if (!wake)
+                return;
+
+            const target = this._getActiveAppNotifInstance();
+            if (!target)
+                return;
+
+            target.setMascotSpotlight(true);
+            if (wake.remainder)
+                this._executeVoiceText(wake.remainder);
+            return;
+        }
+
+        // Ignore a bare wake-word utterance if spotlight is already open
+        if (mode === 'wake') {
+            const wake = findWakeWordInAlternatives(candidates);
+            if (wake) {
+                if (wake.remainder)
+                    this._executeVoiceText(wake.remainder);
+                return;
+            }
+        }
+
+        for (const candidate of candidates) {
+            if (this._executeVoiceText(candidate))
+                return;
+        }
+    }
+
+    _executeVoiceText(text) {
         const cmd = parseVoiceCommand(text);
         if (!cmd)
-            return;
+            return false;
 
         executeVoiceCommand(cmd, {
             statusMonitor: this._statusMonitor,
@@ -4548,11 +4593,19 @@ export default class LinotchExtension extends Extension {
             closeSpotlight: onClosed => {
                 const active = this._getMascotSpotlightInstance();
                 if (active) {
-                    this._voiceMonitor?.stop();
+                    if (this._wakeWordEnabled)
+                        this._voiceMonitor?.setMode('wake');
+                    else
+                        this._voiceMonitor?.stop();
                     active.winkAndCloseSpotlight(onClosed);
                 } else {
                     onClosed?.();
                 }
+            },
+            dismissSpotlight: () => {
+                const active = this._getMascotSpotlightInstance();
+                if (active)
+                    active.setMascotSpotlight(false);
             },
             showSpotlightStatus: message => {
                 const active = this._getMascotSpotlightInstance();
@@ -4576,6 +4629,7 @@ export default class LinotchExtension extends Extension {
             hasActiveVoiceTimer: () => Boolean(this._voiceTimerId),
             scheduleDelayed: (delayMs, fn) => this._scheduleVoiceDelayed(delayMs, fn),
         });
+        return true;
     }
 
     _scheduleVoiceDelayed(delayMs, fn) {
@@ -4932,6 +4986,14 @@ export default class LinotchExtension extends Extension {
         }
     }
 
+    _applyWakeWordEnabled() {
+        if (!this._settings)
+            return;
+
+        this._wakeWordEnabled = this._settings.get_boolean('wake-word-enabled');
+        this._syncActiveMonitors();
+    }
+
     disable() {
         if (this._keybindingRegistered) {
             Main.wm.removeKeybinding(MASCOT_SPOTLIGHT_KEYBINDING);
@@ -4968,6 +5030,10 @@ export default class LinotchExtension extends Extension {
             if (this._timeFormatChangedId) {
                 this._settings.disconnect(this._timeFormatChangedId);
                 this._timeFormatChangedId = null;
+            }
+            if (this._wakeWordChangedId) {
+                this._settings.disconnect(this._wakeWordChangedId);
+                this._wakeWordChangedId = null;
             }
         }
         this._settings = null;
@@ -5174,7 +5240,9 @@ export default class LinotchExtension extends Extension {
 
         if (this._voiceMonitor) {
             if (needsVoice)
-                this._voiceMonitor.start();
+                this._voiceMonitor.start('command');
+            else if (this._wakeWordEnabled)
+                this._voiceMonitor.start('wake');
             else
                 this._voiceMonitor.stop();
         }

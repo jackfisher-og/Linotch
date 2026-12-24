@@ -59,5 +59,10 @@
       <summary>Toggle mascot spotlight</summary>
       <description>Keyboard shortcut to expand the notch and display only the enlarged glowing mascot in the center, and collapse it when pressed again.</description>
     </key>
+    <key name="wake-word-enabled" type="b">
+      <default>false</default>
+      <summary>Listen for "Hey Assistant" wake word</summary>
+      <description>Keep the microphone listening in the background so saying "Hey/Hi/OK Assistant" opens the notch voice assistant automatically.</description>
+    </key>
   </schema>
 </schemalist>

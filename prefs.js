@@ -195,5 +195,18 @@ export default class LinotchPreferences extends ExtensionPreferences {
             'Use 12-hour time',
             'Display the clock in 12-hour (AM/PM) format instead of 24-hour format'
         );
+
+        const voiceGroup = new Adw.PreferencesGroup({
+            title: 'Voice Assistant',
+            description: 'Configure hands-free activation for the notch voice assistant.',
+        });
+        page.add(voiceGroup);
+
+        addSwitchRow(
+            voiceGroup,
+            'wake-word-enabled',
+            'Listen for "Hey Assistant"',
+            'Keep the microphone listening in the background for "Hey/Hi/OK Assistant" to open the voice assistant hands-free'
+        );
     }
 }

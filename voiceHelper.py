@@ -44,15 +44,31 @@ INITIAL_SETTLE_FRAMES = 9    # 180 ms (ignore mic ADC wake-up transient & Super+
 PREROLL_FRAMES = 12          # 240 ms pre-roll so "Open" is never clipped
 START_CONFIRM_FRAMES = 3     # 60 ms consecutive energy to trigger speech
 MIN_SPEECH_FRAMES = 10       # 200 ms minimum speech duration
-END_SILENCE_FRAMES = 21      # 420 ms silence ends an utterance
+END_SILENCE_FRAMES = 21      # 420 ms silence ends a command utterance
+WAKE_END_SILENCE_FRAMES = 17 # 340 ms silence ends a wake-word utterance
 TRAILING_KEEP_FRAMES = 6     # 120 ms trailing padding kept in audio sent to STT
 RESUME_CONFIRM_FRAMES = 2    # 40 ms consecutive voice needed to reset silence counter
-MAX_UTTERANCE_FRAMES = 275   # 5.5 s hard cap per utterance
+MAX_UTTERANCE_FRAMES = 275   # 5.5 s hard cap per command utterance
+WAKE_MAX_UTTERANCE_FRAMES = 225  # 4.5 s cap in wake mode
 
 _emit_lock = threading.Lock()
 _stop_event = threading.Event()
 _active_rec_lock = threading.Lock()
 _active_rec_proc = None
+_mode_lock = threading.Lock()
+_current_mode = 'command'
+
+
+def get_mode():
+    with _mode_lock:
+        return _current_mode
+
+
+def set_mode(mode):
+    global _current_mode
+    normalized = 'wake' if mode == 'wake' else 'command'
+    with _mode_lock:
+        _current_mode = normalized
 
 
 def _terminate_recorder():
@@ -270,7 +286,7 @@ class GoogleWebSpeechBackend:
         )
         self._lock = threading.Lock()
         self._conn = None
-        self._online_ok = True
+        self._retry_after = 0.0
         self._prewarm()
 
     def _prewarm(self):
@@ -290,7 +306,7 @@ class GoogleWebSpeechBackend:
             self._conn = None
 
     def transcribe(self, pcm_bytes):
-        if not self._online_ok:
+        if time.monotonic() < self._retry_after:
             return None
 
         wav_data = pcm_to_wav_bytes(pcm_bytes)
@@ -312,16 +328,19 @@ class GoogleWebSpeechBackend:
                         body = raw.decode('utf-8', errors='ignore')
                     else:
                         body = ''
+                    self._retry_after = 0.0
                     break
                 except (http.client.HTTPException, OSError, TimeoutError):
                     self._reset_conn()
                     if attempt == 1:
-                        self._online_ok = False
+                        self._retry_after = time.monotonic() + 30.0
                         return None
 
         if not body:
-            return ''
+            return []
 
+        transcripts = []
+        seen = set()
         for line in body.splitlines():
             line = line.strip()
             if not line:
@@ -331,11 +350,13 @@ class GoogleWebSpeechBackend:
             except json.JSONDecodeError:
                 continue
             results = data.get('result') or []
-            if results:
-                alts = results[0].get('alternative') or []
-                if alts and alts[0].get('transcript'):
-                    return str(alts[0]['transcript']).strip()
-        return ''
+            for res in results:
+                for alt in res.get('alternative') or []:
+                    t = str(alt.get('transcript') or '').strip()
+                    if t and t.lower() not in seen:
+                        seen.add(t.lower())
+                        transcripts.append(t)
+        return transcripts
 
     def close(self):
         with self._lock:
@@ -366,19 +387,21 @@ class HybridSpeechBackend:
     def transcribe(self, pcm_bytes):
         if self._primary:
             res = self._primary.transcribe(pcm_bytes)
-            if res is not None and res != '':
-                return res
-            # res is None -> network unreachable; res == '' -> empty transcript, try local fallback
             if res is None:
                 fb = self._get_fallback()
                 if fb:
-                    return fb.transcribe(pcm_bytes)
-                return ''
-            # Online returned empty: only invoke heavy fallback if primary didn't work
-            return ''
+                    text = fb.transcribe(pcm_bytes)
+                    return [text] if text else []
+                return []
+            if isinstance(res, list):
+                return res
+            return [res] if res else []
 
         fb = self._get_fallback()
-        return fb.transcribe(pcm_bytes) if fb else ''
+        if not fb:
+            return []
+        text = fb.transcribe(pcm_bytes)
+        return [text] if text else []
 
     def close(self):
         if self._primary:
@@ -874,6 +897,10 @@ def watch_stdin():
             except json.JSONDecodeError:
                 continue
 
+            if isinstance(msg, dict) and msg.get('cmd') == 'set_mode':
+                set_mode(msg.get('mode'))
+                continue
+
             if isinstance(msg, dict) and msg.get('cmd') == 'resolve_site':
                 req_id = msg.get('id')
                 query = msg.get('query') or ''
@@ -895,6 +922,13 @@ def watch_stdin():
 
 
 def main():
+    # Optional initial mode flag: --mode wake | command
+    for idx, arg in enumerate(sys.argv[1:]):
+        if arg == '--mode' and idx + 2 < len(sys.argv):
+            set_mode(sys.argv[idx + 2])
+        elif arg.startswith('--mode='):
+            set_mode(arg.split('=', 1)[1])
+
     def _handle_signal(_signum, _frame):
         request_stop()
 
@@ -904,7 +938,7 @@ def main():
     stdin_thread = threading.Thread(target=watch_stdin, daemon=True)
     stdin_thread.start()
 
-    utterance_queue = queue.Queue(maxsize=4)
+    utterance_queue = queue.Queue(maxsize=2)
     backend_holder = {'backend': None}
     backend_ready = threading.Event()
 
@@ -921,17 +955,29 @@ def main():
 
         while not _stop_event.is_set():
             try:
-                pcm_bytes = utterance_queue.get(timeout=0.15)
+                item = utterance_queue.get(timeout=0.15)
             except queue.Empty:
                 continue
 
-            if pcm_bytes is None or _stop_event.is_set() or not backend:
+            if item is None or _stop_event.is_set() or not backend:
                 continue
 
+            utt_mode, pcm_bytes = item
             try:
-                text = backend.transcribe(pcm_bytes)
-                if text and not _stop_event.is_set():
-                    emit({'type': 'transcript', 'text': text})
+                raw_res = backend.transcribe(pcm_bytes)
+                if isinstance(raw_res, list):
+                    alts = [t.strip() for t in raw_res if isinstance(t, str) and t.strip()]
+                elif isinstance(raw_res, str) and raw_res.strip():
+                    alts = [raw_res.strip()]
+                else:
+                    alts = []
+                if alts and not _stop_event.is_set():
+                    emit({
+                        'type': 'transcript',
+                        'text': alts[0],
+                        'alternatives': alts,
+                        'mode': utt_mode,
+                    })
             except Exception as e:
                 emit({'type': 'error', 'message': f'Transcription error: {e}'})
 
@@ -950,29 +996,160 @@ def main():
 
     rec_proc = None
     try:
-        for name, cmd in candidates:
-            if _stop_event.is_set():
-                break
+        while not _stop_event.is_set():
+            captured_any = False
+            for name, cmd in candidates:
+                if _stop_event.is_set():
+                    break
 
-            try:
-                rec_proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    bufsize=0,
-                )
-            except OSError:
-                rec_proc = None
-                continue
+                try:
+                    rec_proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        bufsize=0,
+                    )
+                except OSError:
+                    rec_proc = None
+                    continue
 
-            with _active_rec_lock:
-                global _active_rec_proc
-                _active_rec_proc = rec_proc
+                with _active_rec_lock:
+                    global _active_rec_proc
+                    _active_rec_proc = rec_proc
 
-            # Verify first frame arrives so we fall back cleanly if a recorder fails immediately
-            first_frame = read_exact(rec_proc.stdout, FRAME_BYTES)
-            if not first_frame:
+                # Verify first frame arrives so we fall back cleanly if a recorder fails immediately
+                first_frame = read_exact(rec_proc.stdout, FRAME_BYTES)
+                if not first_frame:
+                    try:
+                        rec_proc.terminate()
+                        rec_proc.wait(timeout=1.0)
+                    except Exception:
+                        try:
+                            rec_proc.kill()
+                        except Exception:
+                            pass
+                    rec_proc = None
+                    continue
+
+                captured_any = True
+                emit({'type': 'capture_started', 'recorder': name})
+
+                preroll = deque(maxlen=PREROLL_FRAMES)
+                noise_floor = 60.0
+                noise_seeded = False
+                frame_index = 0
+                in_speech = False
+                above_count = 0
+                silence_count = 0
+                resume_voice_count = 0
+                speech_frames = 0
+                utterance_chunks = []
+                last_emitted_level = -1.0
+
+                def process_frame(frame):
+                    nonlocal noise_floor, noise_seeded, frame_index, in_speech, above_count
+                    nonlocal silence_count, resume_voice_count, speech_frames, utterance_chunks
+                    nonlocal last_emitted_level
+
+                    frame_index += 1
+                    rms = compute_rms(frame)
+
+                    if frame_index <= INITIAL_SETTLE_FRAMES:
+                        return
+
+                    if not noise_seeded:
+                        noise_floor = max(35.0, min(600.0, rms))
+                        noise_seeded = True
+
+                    mode = get_mode()
+                    start_threshold = max(noise_floor * 2.6, noise_floor + 90.0, 130.0)
+                    hold_threshold = max(noise_floor * 2.1, noise_floor + 70.0, 110.0)
+                    is_voice = rms >= (hold_threshold if in_speech else start_threshold)
+
+                    if mode == 'command' and frame_index % 3 == 0:
+                        norm = max(0.0, min(1.0, (rms - noise_floor * 1.25) / max(1000.0, noise_floor * 6.0)))
+                        if abs(norm - last_emitted_level) >= 0.03 or (norm == 0.0 and last_emitted_level > 0.0):
+                            last_emitted_level = norm
+                            emit({'type': 'level', 'level': round(norm, 3)})
+                    elif mode == 'wake' and last_emitted_level > 0.0:
+                        last_emitted_level = 0.0
+
+                    if not in_speech:
+                        preroll.append(frame)
+
+                        if is_voice:
+                            above_count += 1
+                            if above_count >= START_CONFIRM_FRAMES:
+                                in_speech = True
+                                silence_count = 0
+                                resume_voice_count = 0
+                                speech_frames = above_count
+                                utterance_chunks = list(preroll)
+                                preroll.clear()
+                                if mode == 'command':
+                                    emit({'type': 'speech_start'})
+                        else:
+                            above_count = 0
+                            noise_floor = max(30.0, min(800.0, noise_floor * 0.96 + rms * 0.04))
+                    else:
+                        utterance_chunks.append(frame)
+                        if is_voice:
+                            speech_frames += 1
+                            if silence_count == 0:
+                                resume_voice_count = 0
+                            else:
+                                resume_voice_count += 1
+                                if resume_voice_count >= RESUME_CONFIRM_FRAMES:
+                                    silence_count = 0
+                                    resume_voice_count = 0
+                                else:
+                                    silence_count += 1
+                        else:
+                            resume_voice_count = 0
+                            silence_count += 1
+
+                        end_silence = WAKE_END_SILENCE_FRAMES if mode == 'wake' else END_SILENCE_FRAMES
+                        max_frames = WAKE_MAX_UTTERANCE_FRAMES if mode == 'wake' else MAX_UTTERANCE_FRAMES
+                        hit_silence = silence_count >= end_silence
+                        hit_cap = len(utterance_chunks) >= max_frames
+
+                        if hit_silence or hit_cap:
+                            if speech_frames >= MIN_SPEECH_FRAMES:
+                                trim = max(0, silence_count - TRAILING_KEEP_FRAMES)
+                                chunks_to_send = (
+                                    utterance_chunks[:-trim]
+                                    if trim > 0 and trim < len(utterance_chunks)
+                                    else utterance_chunks
+                                )
+                                pcm_data = b''.join(chunks_to_send)
+                                try:
+                                    utterance_queue.put_nowait((mode, pcm_data))
+                                except queue.Full:
+                                    try:
+                                        utterance_queue.get_nowait()
+                                    except queue.Empty:
+                                        pass
+                                    try:
+                                        utterance_queue.put_nowait((mode, pcm_data))
+                                    except queue.Full:
+                                        pass
+
+                            in_speech = False
+                            above_count = 0
+                            silence_count = 0
+                            resume_voice_count = 0
+                            speech_frames = 0
+                            utterance_chunks = []
+
+                process_frame(first_frame)
+
+                while not _stop_event.is_set():
+                    frame = read_exact(rec_proc.stdout, FRAME_BYTES)
+                    if not frame:
+                        break
+                    process_frame(frame)
+
                 try:
                     rec_proc.terminate()
                     rec_proc.wait(timeout=1.0)
@@ -982,121 +1159,11 @@ def main():
                     except Exception:
                         pass
                 rec_proc = None
-                continue
+                break
 
-            emit({'type': 'capture_started', 'recorder': name})
-
-            preroll = deque(maxlen=PREROLL_FRAMES)
-            noise_floor = 60.0
-            noise_seeded = False
-            frame_index = 0
-            in_speech = False
-            above_count = 0
-            silence_count = 0
-            resume_voice_count = 0
-            speech_frames = 0
-            utterance_chunks = []
-            last_emitted_level = -1.0
-
-            def process_frame(frame):
-                nonlocal noise_floor, noise_seeded, frame_index, in_speech, above_count
-                nonlocal silence_count, resume_voice_count, speech_frames, utterance_chunks
-                nonlocal last_emitted_level
-
-                frame_index += 1
-                rms = compute_rms(frame)
-
-                if frame_index <= INITIAL_SETTLE_FRAMES:
-                    return
-
-                if not noise_seeded:
-                    noise_floor = max(35.0, min(600.0, rms))
-                    noise_seeded = True
-
-                start_threshold = max(noise_floor * 3.0, noise_floor + 140.0, 180.0)
-                hold_threshold = max(noise_floor * 2.5, noise_floor + 115.0, 155.0)
-                is_voice = rms >= (hold_threshold if in_speech else start_threshold)
-
-                if frame_index % 3 == 0:
-                    norm = max(0.0, min(1.0, (rms - noise_floor * 1.25) / max(1000.0, noise_floor * 6.0)))
-                    if abs(norm - last_emitted_level) >= 0.03 or (norm == 0.0 and last_emitted_level > 0.0):
-                        last_emitted_level = norm
-                        emit({'type': 'level', 'level': round(norm, 3)})
-
-                if not in_speech:
-                    preroll.append(frame)
-
-                    if is_voice:
-                        above_count += 1
-                        if above_count >= START_CONFIRM_FRAMES:
-                            in_speech = True
-                            silence_count = 0
-                            resume_voice_count = 0
-                            speech_frames = above_count
-                            utterance_chunks = list(preroll)
-                            preroll.clear()
-                            emit({'type': 'speech_start'})
-                    else:
-                        above_count = 0
-                        noise_floor = max(30.0, min(800.0, noise_floor * 0.96 + rms * 0.04))
-                else:
-                    utterance_chunks.append(frame)
-                    if is_voice:
-                        speech_frames += 1
-                        if silence_count == 0:
-                            resume_voice_count = 0
-                        else:
-                            resume_voice_count += 1
-                            if resume_voice_count >= RESUME_CONFIRM_FRAMES:
-                                silence_count = 0
-                                resume_voice_count = 0
-                            else:
-                                silence_count += 1
-                    else:
-                        resume_voice_count = 0
-                        silence_count += 1
-
-                    hit_silence = silence_count >= END_SILENCE_FRAMES
-                    hit_cap = len(utterance_chunks) >= MAX_UTTERANCE_FRAMES
-
-                    if hit_silence or hit_cap:
-                        if speech_frames >= MIN_SPEECH_FRAMES:
-                            # Trim excess trailing silence to keep audio compact and STT fast
-                            trim = max(0, silence_count - TRAILING_KEEP_FRAMES)
-                            chunks_to_send = (
-                                utterance_chunks[:-trim]
-                                if trim > 0 and trim < len(utterance_chunks)
-                                else utterance_chunks
-                            )
-                            pcm_data = b''.join(chunks_to_send)
-                            try:
-                                utterance_queue.put_nowait(pcm_data)
-                            except queue.Full:
-                                try:
-                                    utterance_queue.get_nowait()
-                                except queue.Empty:
-                                    pass
-                                try:
-                                    utterance_queue.put_nowait(pcm_data)
-                                except queue.Full:
-                                    pass
-
-                        in_speech = False
-                        above_count = 0
-                        silence_count = 0
-                        resume_voice_count = 0
-                        speech_frames = 0
-                        utterance_chunks = []
-
-            process_frame(first_frame)
-
-            while not _stop_event.is_set():
-                frame = read_exact(rec_proc.stdout, FRAME_BYTES)
-                if not frame:
-                    break
-                process_frame(frame)
-
-            break
+            if not _stop_event.is_set():
+                # Brief backoff before reconnecting if audio server restarted
+                _stop_event.wait(1.0 if captured_any else 2.5)
     finally:
         request_stop()
         with _active_rec_lock:
