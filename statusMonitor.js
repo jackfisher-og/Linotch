@@ -36,6 +36,50 @@ const IGNORED_CAMERA_PROCS = new Set([
     'pipewire-pulse',
 ]);
 
+const IGNORED_MIC_APP_IDS = new Set([
+    'org.gnome.VolumeControl',
+    'org.PulseAudio.pavucontrol',
+]);
+
+function isMicPipeWireNode(obj) {
+    if (obj?.type !== 'PipeWire:Interface:Node')
+        return false;
+
+    if (obj.info?.state !== 'running')
+        return false;
+
+    const props = obj.info?.props;
+    if (!props)
+        return false;
+
+    if (props['media.class'] !== 'Stream/Input/Audio')
+        return false;
+
+    if (props['stream.capture.sink'] === true || props['stream.capture.sink'] === 'true')
+        return false;
+
+    if (props['media.role'] === 'Event')
+        return false;
+
+    const appId = props['application.id'] ?? '';
+    if (IGNORED_MIC_APP_IDS.has(appId))
+        return false;
+
+    const nodeName = props['node.name'] ?? '';
+    if (nodeName === 'Peak detect')
+        return false;
+
+    const target = props['target.object'] ?? props['node.target'] ?? '';
+    if (typeof target === 'string' && target.endsWith('.monitor'))
+        return false;
+
+    const paramProps = obj.info?.params?.Props;
+    if (Array.isArray(paramProps) && paramProps.some(p => p?.mute === true))
+        return false;
+
+    return true;
+}
+
 function isCameraPipeWireNode(obj) {
     if (obj?.type !== 'PipeWire:Interface:Node')
         return false;
@@ -75,8 +119,9 @@ function getIconNames(icon) {
 }
 
 export class StatusMonitor {
-    constructor(onNotification) {
+    constructor(onNotification, onPrivacyChanged = null) {
         this._onNotification = onNotification;
+        this._onPrivacyChanged = onPrivacyChanged;
         this._destroyed = false;
         this._cancellable = new Gio.Cancellable();
         this._textDecoder = new TextDecoder();
@@ -106,9 +151,18 @@ export class StatusMonitor {
         this._lastMuted = null;
 
         this._defaultSourceChangedId = null;
+        this._mixerStateChangedId = null;
+        this._mixerStreamAddedId = null;
+        this._mixerStreamRemovedId = null;
+        this._trackedMicStreams = new Map();
         this._activeSource = null;
         this._sourceMuteId = null;
         this._lastMicMuted = null;
+
+        this._cameraActive = false;
+        this._pwMicActive = false;
+        this._lastEmittedCamera = false;
+        this._lastEmittedMic = false;
 
         this._brightnessManagerId = null;
         this._brightnessScale = null;
@@ -193,6 +247,7 @@ export class StatusMonitor {
 
         this._disconnectActiveSink();
         this._disconnectActiveSource();
+        this._disconnectTrackedMicStreams();
         if (this._mixerControl) {
             if (this._defaultSinkChangedId) {
                 this._mixerControl.disconnect(this._defaultSinkChangedId);
@@ -201,6 +256,18 @@ export class StatusMonitor {
             if (this._defaultSourceChangedId) {
                 this._mixerControl.disconnect(this._defaultSourceChangedId);
                 this._defaultSourceChangedId = null;
+            }
+            if (this._mixerStateChangedId) {
+                this._mixerControl.disconnect(this._mixerStateChangedId);
+                this._mixerStateChangedId = null;
+            }
+            if (this._mixerStreamAddedId) {
+                this._mixerControl.disconnect(this._mixerStreamAddedId);
+                this._mixerStreamAddedId = null;
+            }
+            if (this._mixerStreamRemovedId) {
+                this._mixerControl.disconnect(this._mixerStreamRemovedId);
+                this._mixerStreamRemovedId = null;
             }
         }
         this._mixerControl = null;
@@ -217,6 +284,45 @@ export class StatusMonitor {
         }
 
         this._onNotification = null;
+        this._onPrivacyChanged = null;
+    }
+
+    get privacyState() {
+        return {
+            camera: Boolean(this._lastEmittedCamera),
+            microphone: Boolean(this._lastEmittedMic),
+        };
+    }
+
+    _updatePrivacyState() {
+        if (this._destroyed)
+            return;
+
+        const camera = Boolean(this._cameraActive);
+        const micMuted = Boolean(this._activeSource?.is_muted);
+        let microphone = false;
+
+        if (!micMuted) {
+            if (this._trackedMicStreams.size > 0) {
+                for (const stream of this._trackedMicStreams.keys()) {
+                    if (!stream.is_muted) {
+                        microphone = true;
+                        break;
+                    }
+                }
+            } else {
+                microphone = Boolean(this._pwMicActive);
+            }
+        }
+
+        if (camera === this._lastEmittedCamera && microphone === this._lastEmittedMic)
+            return;
+
+        this._lastEmittedCamera = camera;
+        this._lastEmittedMic = microphone;
+
+        if (this._onPrivacyChanged)
+            this._onPrivacyChanged({camera, microphone});
     }
 
     _emit(notification) {
@@ -639,6 +745,20 @@ export class StatusMonitor {
             () => this._attachSource(this._mixerControl.get_default_source())
         );
         this._attachSource(this._mixerControl.get_default_source());
+
+        this._mixerStateChangedId = this._mixerControl.connect('state-changed', () => {
+            this._attachSource(this._mixerControl.get_default_source());
+            this._refreshMixerMicStreams();
+        });
+        this._mixerStreamAddedId = this._mixerControl.connect(
+            'stream-added',
+            () => this._refreshMixerMicStreams()
+        );
+        this._mixerStreamRemovedId = this._mixerControl.connect(
+            'stream-removed',
+            () => this._onMixerStreamRemoved()
+        );
+        this._refreshMixerMicStreams();
     }
 
     _disconnectActiveSink() {
@@ -733,11 +853,13 @@ export class StatusMonitor {
 
         if (!source) {
             this._lastMicMuted = null;
+            this._updatePrivacyState();
             return;
         }
 
         this._lastMicMuted = source.is_muted;
         this._sourceMuteId = source.connect('notify::is-muted', () => this._onSourceMuteChanged());
+        this._updatePrivacyState();
     }
 
     _onSourceMuteChanged() {
@@ -745,11 +867,79 @@ export class StatusMonitor {
             return;
 
         const muted = this._activeSource.is_muted;
+        this._updatePrivacyState();
         if (muted === this._lastMicMuted)
             return;
 
         this._lastMicMuted = muted;
         this._emitMicMuted(muted);
+    }
+
+    _disconnectTrackedMicStreams() {
+        if (!this._trackedMicStreams)
+            return;
+        for (const [stream, sigId] of this._trackedMicStreams.entries()) {
+            if (sigId) {
+                try {
+                    stream.disconnect(sigId);
+                } catch (_e) {
+                    // Stream may already be disposed
+                }
+            }
+        }
+        this._trackedMicStreams.clear();
+    }
+
+    _isIgnoredMicStream(stream) {
+        if (!stream || stream.is_event_stream)
+            return true;
+
+        const appId = stream.get_application_id?.() ?? '';
+        if (IGNORED_MIC_APP_IDS.has(appId))
+            return true;
+
+        const name = stream.get_name?.() ?? '';
+        if (name === 'Peak detect')
+            return true;
+
+        return false;
+    }
+
+    _refreshMixerMicStreams() {
+        if (this._destroyed)
+            return;
+
+        this._disconnectTrackedMicStreams();
+
+        let outputs = [];
+        try {
+            if (typeof this._mixerControl?.get_source_outputs === 'function')
+                outputs = this._mixerControl.get_source_outputs() ?? [];
+        } catch (_e) {
+            outputs = [];
+        }
+
+        for (const stream of outputs) {
+            if (this._isIgnoredMicStream(stream))
+                continue;
+
+            let sigId = 0;
+            try {
+                sigId = stream.connect('notify::is-muted', () => this._updatePrivacyState());
+            } catch (_e) {
+                sigId = 0;
+            }
+            this._trackedMicStreams.set(stream, sigId);
+        }
+
+        this._updatePrivacyState();
+    }
+
+    _onMixerStreamRemoved() {
+        this._pwMicActive = false;
+        this._refreshMixerMicStreams();
+        if (this._pwDumpPath && !this._cameraCheckInFlight)
+            this._pollCameraState();
     }
 
     _emitMicMuted(muted) {
@@ -952,13 +1142,15 @@ export class StatusMonitor {
         this._cameraCheckInFlight = true;
 
         if (this._pwDumpPath) {
-            this._checkCameraPipeWire(pwActive => {
+            this._inspectPipeWire(({cameraActive, micActive}) => {
                 if (this._destroyed) {
                     this._cameraCheckInFlight = false;
                     return;
                 }
 
-                if (pwActive) {
+                this._pwMicActive = micActive;
+
+                if (cameraActive) {
                     this._cameraCheckInFlight = false;
                     this._applyCameraState(true);
                     return;
@@ -979,7 +1171,7 @@ export class StatusMonitor {
         }
     }
 
-    _checkCameraPipeWire(callback) {
+    _inspectPipeWire(callback) {
         let proc;
         try {
             proc = Gio.Subprocess.new(
@@ -987,7 +1179,7 @@ export class StatusMonitor {
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
             );
         } catch (_e) {
-            callback(false);
+            callback({cameraActive: false, micActive: false});
             return;
         }
 
@@ -997,24 +1189,26 @@ export class StatusMonitor {
                 this._cameraProc = null;
 
             if (this._destroyed) {
-                callback(false);
+                callback({cameraActive: false, micActive: false});
                 return;
             }
 
             try {
                 const [, stdout] = p.communicate_utf8_finish(res);
                 if (!stdout) {
-                    callback(false);
+                    callback({cameraActive: false, micActive: false});
                     return;
                 }
 
                 const objects = JSON.parse(stdout);
-                const active = Array.isArray(objects) && objects.some(
+                const isArr = Array.isArray(objects);
+                const cameraActive = isArr && objects.some(
                     obj => isCameraPipeWireNode(obj) && obj.info?.state === 'running'
                 );
-                callback(active);
+                const micActive = isArr && objects.some(obj => isMicPipeWireNode(obj));
+                callback({cameraActive, micActive});
             } catch (_e) {
-                callback(false);
+                callback({cameraActive: false, micActive: false});
             }
         });
     }
@@ -1106,15 +1300,14 @@ export class StatusMonitor {
     }
 
     _applyCameraState(inUse) {
-        if (this._lastCameraInUse === null) {
-            this._lastCameraInUse = inUse;
-            return;
-        }
-
-        if (inUse === this._lastCameraInUse)
-            return;
-
+        const prev = this._lastCameraInUse;
         this._lastCameraInUse = inUse;
+        this._cameraActive = Boolean(inUse);
+        this._updatePrivacyState();
+
+        if (prev === null || inUse === prev)
+            return;
+
         this._emit({
             iconName: 'camera-web-symbolic',
             label: 'Camera',

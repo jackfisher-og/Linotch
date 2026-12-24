@@ -1,6 +1,7 @@
 .linotch-container,
 .linotch-glass-backdrop,
-.linotch-notch {
+.linotch-notch,
+.linotch-privacy-overlay {
     background-color: transparent;
     border: none;
     margin: 0;

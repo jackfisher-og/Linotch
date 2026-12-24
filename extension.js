@@ -90,6 +90,9 @@ const MASCOT_TRACK_INTERVAL_MS = 20;
 const MASCOT_SPOTLIGHT_KEYBINDING = 'toggle-mascot-shortcut';
 const MASCOT_SPOTLIGHT_SCALE = 1.85;
 const MASCOT_WINK_DURATION_MS = 340;
+const PRIVACY_PULSE_INTERVAL_MS = 50;
+const PRIVACY_CAMERA_RGB = [0.188, 0.820, 0.345]; // #30d158 (live green)
+const PRIVACY_MIC_RGB = [1.0, 0.624, 0.039];      // #ff9f0a (live orange)
 
 const THEME_SOLID = 'solid';
 const THEME_FROSTED = 'frosted';
@@ -464,6 +467,15 @@ class NotchInstance {
         this._mascotWinkAmount = 0;
         this._mascotWinkCallback = null;
 
+        this._cameraActive = false;
+        this._micActive = false;
+        this._cameraDotAlpha = 0;
+        this._micDotAlpha = 0;
+        this._privacyPulsePhase = 0;
+        this._privacyPulseId = null;
+        this._privacyOverlay = null;
+        this._privacyOverlayRepaintId = null;
+
         this._container = new St.Widget({
             style_class: 'linotch-container',
             reactive: true,
@@ -519,6 +531,9 @@ class NotchInstance {
         this._buildMascotSpotlightView();
         this._container.add_child(this._mascotSpotlightView);
 
+        this._buildPrivacyOverlay();
+        this._container.add_child(this._privacyOverlay);
+
         this._hoverChangedId = this._container.connect(
             'notify::hover',
             () => this._onHoverChanged()
@@ -537,7 +552,11 @@ class NotchInstance {
         );
         this._allocationChangedId = this._container.connect(
             'notify::allocation',
-            () => this._syncBackdropGeometry()
+            () => {
+                this._syncBackdropGeometry();
+                if (this._privacyOverlay?.visible)
+                    this._privacyOverlay.queue_repaint();
+            }
         );
 
         Main.layoutManager.addTopChrome(this._container, {
@@ -580,6 +599,7 @@ class NotchInstance {
         this._clearAppNotifTimeout();
         this._stopLiquidAnim();
         this._stopMascotTracking();
+        this._stopPrivacyPulse();
         this._teardownGlassEffects();
 
         if (this._currentAppNotif?.notification) {
@@ -615,6 +635,11 @@ class NotchInstance {
         if (this._spotlightMascot && this._spotlightMascotRepaintId) {
             this._spotlightMascot.disconnect(this._spotlightMascotRepaintId);
             this._spotlightMascotRepaintId = null;
+        }
+
+        if (this._privacyOverlay && this._privacyOverlayRepaintId) {
+            this._privacyOverlay.disconnect(this._privacyOverlayRepaintId);
+            this._privacyOverlayRepaintId = null;
         }
 
         if (this._statsView)
@@ -746,6 +771,11 @@ class NotchInstance {
         this._mascotWinkStartUs = 0;
         this._mascotWinkAmount = 0;
         this._mascotWinkCallback = null;
+        this._privacyOverlay = null;
+        this._cameraActive = false;
+        this._micActive = false;
+        this._cameraDotAlpha = 0;
+        this._micDotAlpha = 0;
         this._statsView = null;
         this._statsRow = null;
         this._statWidgets = null;
@@ -882,6 +912,7 @@ class NotchInstance {
         this._updateGeometry(animate);
         this._syncBackdropGeometry();
         this._background?.queue_repaint();
+        this._privacyOverlay?.queue_repaint();
     }
 
     setMascotShape(shape) {
@@ -2956,6 +2987,194 @@ class NotchInstance {
         this._viewHeader.add_child(this._shelfCountBadge);
     }
 
+    _buildPrivacyOverlay() {
+        this._privacyOverlay = new St.DrawingArea({
+            style_class: 'linotch-privacy-overlay',
+            reactive: false,
+            can_focus: false,
+            x_expand: true,
+            y_expand: false,
+            y_align: Clutter.ActorAlign.START,
+            visible: false,
+        });
+        this._privacyOverlay.set_height(this._getSeamHeightPx());
+        this._privacyOverlayRepaintId = this._privacyOverlay.connect(
+            'repaint',
+            area => this._drawPrivacyDots(area)
+        );
+    }
+
+    setPrivacyState(state) {
+        const nextCamera = Boolean(state?.camera);
+        const nextMic = Boolean(state?.microphone);
+        if (nextCamera === this._cameraActive && nextMic === this._micActive)
+            return;
+
+        this._cameraActive = nextCamera;
+        this._micActive = nextMic;
+        this._syncPrivacyOverlay();
+    }
+
+    _syncPrivacyOverlay() {
+        if (!this._privacyOverlay)
+            return;
+
+        const camTarget = !this._toastVisible && this._cameraActive ? 1 : 0;
+        const micTarget = !this._toastVisible && this._micActive ? 1 : 0;
+        const hasAnyActive = camTarget > 0 || micTarget > 0;
+        const hasAnyVisible = this._cameraDotAlpha > 0 || this._micDotAlpha > 0;
+
+        if (!hasAnyActive && !hasAnyVisible) {
+            this._stopPrivacyPulse();
+            this._privacyOverlay.hide();
+            return;
+        }
+
+        this._privacyOverlay.set_height(this._getSeamHeightPx());
+        this._privacyOverlay.show();
+
+        const animate = this._getAnimationDuration(200) > 0;
+        if (!animate) {
+            this._stopPrivacyPulse();
+            this._cameraDotAlpha = camTarget;
+            this._micDotAlpha = micTarget;
+            this._privacyPulsePhase = 0;
+            if (camTarget === 0 && micTarget === 0)
+                this._privacyOverlay.hide();
+            else
+                this._privacyOverlay.queue_repaint();
+            return;
+        }
+
+        this._privacyOverlay.queue_repaint();
+        this._startPrivacyPulse();
+    }
+
+    _startPrivacyPulse() {
+        if (this._privacyPulseId)
+            return;
+
+        this._privacyPulseId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            PRIVACY_PULSE_INTERVAL_MS,
+            () => {
+                if (!this._privacyOverlay) {
+                    this._privacyPulseId = null;
+                    return GLib.SOURCE_REMOVE;
+                }
+
+                const camTarget = !this._toastVisible && this._cameraActive ? 1 : 0;
+                const micTarget = !this._toastVisible && this._micActive ? 1 : 0;
+                const step = 0.25;
+
+                if (this._cameraDotAlpha < camTarget)
+                    this._cameraDotAlpha = Math.min(camTarget, this._cameraDotAlpha + step);
+                else if (this._cameraDotAlpha > camTarget)
+                    this._cameraDotAlpha = Math.max(camTarget, this._cameraDotAlpha - step);
+
+                if (this._micDotAlpha < micTarget)
+                    this._micDotAlpha = Math.min(micTarget, this._micDotAlpha + step);
+                else if (this._micDotAlpha > micTarget)
+                    this._micDotAlpha = Math.max(micTarget, this._micDotAlpha - step);
+
+                this._privacyPulsePhase = (this._privacyPulsePhase + 0.13) % (Math.PI * 2);
+
+                if (
+                    camTarget === 0 &&
+                    micTarget === 0 &&
+                    this._cameraDotAlpha <= 0 &&
+                    this._micDotAlpha <= 0
+                ) {
+                    this._cameraDotAlpha = 0;
+                    this._micDotAlpha = 0;
+                    this._privacyOverlay.hide();
+                    this._privacyPulseId = null;
+                    return GLib.SOURCE_REMOVE;
+                }
+
+                this._privacyOverlay.queue_repaint();
+                return GLib.SOURCE_CONTINUE;
+            }
+        );
+    }
+
+    _stopPrivacyPulse() {
+        if (this._privacyPulseId) {
+            GLib.Source.remove(this._privacyPulseId);
+            this._privacyPulseId = null;
+        }
+    }
+
+    _drawPrivacyDots(area) {
+        const cr = area.get_context();
+
+        try {
+            const [width, height] = area.get_surface_size();
+            if (width <= 0 || height <= 0)
+                return;
+
+            cr.setOperator(Cairo.Operator.CLEAR);
+            cr.paint();
+            cr.setOperator(Cairo.Operator.OVER);
+
+            if (this._cameraDotAlpha <= 0 && this._micDotAlpha <= 0)
+                return;
+
+            const scaleFactor = this._themeContext?.scale_factor ?? 1;
+            const containerW = this._container?.width > 0 ? this._container.width : width;
+            const containerH = this._container?.height > 0 ? this._container.height : height;
+            const {rTop} = this._computeNotchRadii(containerW, containerH);
+
+            const dotR = 3.5 * scaleFactor;
+            const cy = height / 2;
+
+            let edgeInset;
+            if (this._shape === SHAPE_PILL)
+                edgeInset = Math.max(height / 2, Math.min(rTop, 20 * scaleFactor));
+            else
+                edgeInset = rTop + 14 * scaleFactor;
+
+            edgeInset = Math.min(edgeInset, width * 0.25);
+
+            const pulse = 0.5 + 0.5 * Math.sin(this._privacyPulsePhase);
+
+            const drawLiveDot = (cx, rgb, alpha) => {
+                if (alpha <= 0)
+                    return;
+
+                const [r, g, b] = rgb;
+                const haloR = dotR * (2.25 + 0.55 * pulse);
+
+                const grad = new Cairo.RadialGradient(cx, cy, dotR * 0.35, cx, cy, haloR);
+                grad.addColorStopRGBA(0.0, r, g, b, (0.44 + 0.22 * pulse) * alpha);
+                grad.addColorStopRGBA(0.55, r, g, b, (0.16 + 0.08 * pulse) * alpha);
+                grad.addColorStopRGBA(1.0, r, g, b, 0);
+                cr.newPath();
+                cr.arc(cx, cy, haloR, 0, Math.PI * 2);
+                cr.setSource(grad);
+                cr.fill();
+
+                cr.newPath();
+                cr.arc(cx, cy, dotR, 0, Math.PI * 2);
+                cr.setSourceRGBA(r, g, b, alpha);
+                cr.fill();
+
+                cr.newPath();
+                cr.arc(cx - dotR * 0.26, cy - dotR * 0.26, dotR * 0.34, 0, Math.PI * 2);
+                cr.setSourceRGBA(1, 1, 1, 0.32 * alpha);
+                cr.fill();
+            };
+
+            // Left side: green camera live indicator
+            drawLiveDot(edgeInset, PRIVACY_CAMERA_RGB, this._cameraDotAlpha);
+
+            // Right side: orange microphone live indicator
+            drawLiveDot(width - edgeInset, PRIVACY_MIC_RGB, this._micDotAlpha);
+        } finally {
+            cr.$dispose();
+        }
+    }
+
     _buildCompactToast() {
         this._toast = new St.BoxLayout({
             style_class: 'linotch-toast',
@@ -3042,6 +3261,7 @@ class NotchInstance {
 
         const wasVisible = this._toastVisible;
         this._toastVisible = true;
+        this._syncPrivacyOverlay();
         this._toast.show();
 
         const duration = this._getAnimationDuration(140);
@@ -3074,6 +3294,7 @@ class NotchInstance {
             return;
 
         this._toastVisible = false;
+        this._syncPrivacyOverlay();
         this._toast.remove_all_transitions();
 
         const duration = animate ? this._getAnimationDuration(160) : 0;
@@ -4258,6 +4479,12 @@ class NotchInstance {
         if (this._viewHeader)
             this._viewHeader.set_height(this._getSeamHeightPx());
 
+        if (this._privacyOverlay) {
+            this._privacyOverlay.set_height(this._getSeamHeightPx());
+            if (this._privacyOverlay.visible)
+                this._privacyOverlay.queue_repaint();
+        }
+
         const shelfManager = this._extension?._shelfManager;
         if (
             this._isExpanded &&
@@ -4470,10 +4697,16 @@ export default class LinotchExtension extends Extension {
             }
         );
 
-        this._statusMonitor = new StatusMonitor(notification => {
-            for (const instance of this._instances.values())
-                instance._showCompactNotification(notification);
-        });
+        this._statusMonitor = new StatusMonitor(
+            notification => {
+                for (const instance of this._instances.values())
+                    instance._showCompactNotification(notification);
+            },
+            privacyState => {
+                for (const instance of this._instances.values())
+                    instance.setPrivacyState(privacyState);
+            }
+        );
 
         this._notificationMonitor = new NotificationMonitor(
             payload => {
@@ -5247,6 +5480,7 @@ export default class LinotchExtension extends Extension {
         const currentPomodoro = this._pomodoroTimer?.state;
         const currentNotifs = this._notificationMonitor?.history ?? [];
         const currentMedia = this._mediaMonitor?.getState();
+        const currentPrivacy = this._statusMonitor?.privacyState;
 
         // Create instances for newly enabled monitors and refresh geometry on existing ones
         for (const idx of targetIndices) {
@@ -5262,6 +5496,8 @@ export default class LinotchExtension extends Extension {
                 instance._onNotificationHistoryChanged(currentNotifs);
                 if (currentMedia)
                     instance._onMediaUpdated(currentMedia);
+                if (currentPrivacy)
+                    instance.setPrivacyState(currentPrivacy);
                 this._instances.set(idx, instance);
             } else {
                 instance._updateGeometry(false);

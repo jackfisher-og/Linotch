@@ -38,6 +38,7 @@ Hover over the notch to open it, then scroll or click the page dots to switch be
 7. **Audio Controls** — Connects to any running MPRIS player (browsers, Spotify, VLC, MPV, etc.) with app icons, a multi-app switcher, track/tab name, playback buttons, and a clickable seek bar.
 
 ### Notifications & Status Indicators
+* **Live camera & microphone indicators:** Displays a pulsing **green live dot** on the left side of the notch whenever your camera is running and a pulsing **orange live dot** on the right side whenever your microphone is active (automatically disappearing when the mic is muted).
 * **Expanded app notifications:** Automatically expands the notch when apps send notifications, showing the app icon, name, and message. Hover pauses dismissal, left-click opens the app, and right-click dismisses. Overrides default top banners while keeping notifications in GNOME's tray.
 * **Compact in-notch status indicators:** Shows brief color-coded icons, statuses, and progress bars directly inside the compact notch (and overrides GNOME's default bottom-of-screen OSD for volume, brightness, and mic mute) for:
   * Wi-Fi, Bluetooth & Aeroplane Mode
@@ -51,7 +52,7 @@ Hover over the notch to open it, then scroll or click the page dots to switch be
 * **Replaces default top-bar clock:** Automatically hides GNOME's built-in center Date & Time button while enabled (on both primary-only and all-displays modes) and restores it when disabled.
 
 ### Customization
-Configure these options in **GNOME Extensions** or **Extension Manager**:
+Configure these options across the **Appearance**, **Display & Time**, and **Voice Assistant** panels in **GNOME Extensions** or **Extension Manager**:
 
 | Setting | Options |
 | --- | --- |
@@ -59,16 +60,19 @@ Configure these options in **GNOME Extensions** or **Extension Manager**:
 | **Notch Shape** | **MacOS** *(bezel-attached with concave top shoulders)* or **Pill** *(floating pill expanding to `22px` rounded corners)* |
 | **Idle Notch Width** | **Smaller** (`2/3`), **Default**, or **Larger** (`4/3`) |
 | **Mascot Shape** | **Rectangle**, **Square**, **Circle**, **Star**, **Hexagon**, **Cloud**, or **Tooth** *(all with smooth rounded corners)* |
-| **Multi-Display** | Toggle **Show on all displays** to appear on every monitor or primary only |
+| **Mascot Colour** | **White** *(default)*, **Sky Blue**, **Lavender Purple**, **Mint Green**, **Warm Amber**, **Soft Rose**, or **Electric Cyan** |
+| **Mascot Glow Colour** | **Blue** *(default)*, **Purple**, **Emerald**, **Amber**, **Rose**, or **Cyan** *(each paired with a contrasting voice-reactive tint)* |
+| **Multi-Display & Time** | Toggle **Show on all displays** and **Use 12-hour time** (AM/PM vs. 24-hour) |
+| **Assistant Controls** | Record a custom **Assistant toggle shortcut** *(default `Super + I`, with one-click reset)*, enable/customize the **Wake word** *(default `assistant`)*, and toggle **Assistant sounds** |
 
 ---
 
-## Voice Assistant (`Super + I` or `"Hey Assistant"`)
+## Voice Assistant (`Super + I` or Wake Word)
 
-Press **`Super + I`** to expand the notch into the voice assistant view (press it again to dismiss). No AI is required—it is powered by [voiceHelper.py](voiceHelper.py) (pre-warmed speech recognition with local Whisper offline fallback) and [voiceCommands.js](voiceCommands.js).
+Press **`Super + I`** (or your custom shortcut) to expand the notch into the voice assistant view (press it again to dismiss). No AI is required—it is powered by [voiceHelper.py](voiceHelper.py) (pre-warmed speech recognition with local Whisper offline fallback) and [voiceCommands.js](voiceCommands.js).
 
-* **Hands-free wake word (optional):** Turn on **Listen for "Hey Assistant"** under **Voice Assistant** in settings (off by default). Say **`"Hey Assistant"`**, **`"Hi Assistant"`**, **`"OK Assistant"`**, or **`"Okay Assistant"`**—or chain a command right away like **`"Hey Assistant, open Firefox"`**.
-* **Visual feedback & execution:** An enlarged centered mascot glows blue and pulses purple as it hears you. Pause briefly (~0.4s) to run your command automatically.
+* **Hands-free wake word (optional):** Turn on **Listen for wake word** under **Voice Assistant** in settings (off by default) and optionally change the wake word from its default (`assistant`). Say **`"Hey {wake word}"`**, **`"Hi {wake word}"`**, **`"OK {wake word}"`**, or **`"Okay {wake word}"`**—or chain a command right away like **`"Hey Assistant, open Firefox"`**.
+* **Visual & audio feedback:** An enlarged centered mascot glows in your chosen glow colour and shifts tint as it hears you, then winks before collapsing. Optional sound effects play a soft bloop on expand/collapse and a chime when a command executes (toggleable in settings). Pause briefly (~0.4s) to run your command automatically.
 * **Cancel or retry:** Say **`"Nevermind"`** at any time to cancel and collapse the notch. If an app or site can't be found, `"App is unavailable"` appears below the mascot so you can try again.
 
 ### Available Voice Commands
