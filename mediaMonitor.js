@@ -214,6 +214,14 @@ export class MediaMonitor {
         this._callPlayerMethod('PlayPause');
     }
 
+    play() {
+        this._callPlayerMethod('Play');
+    }
+
+    pause() {
+        this._callPlayerMethod('Pause');
+    }
+
     previous() {
         this._callPlayerMethod('Previous');
     }

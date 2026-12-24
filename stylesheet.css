@@ -25,6 +25,22 @@
     height: 36px;
 }
 
+/* Shortcut-expanded mascot spotlight view */
+.linotch-mascot-spotlight,
+.linotch-spotlight-mascot {
+    background-color: transparent;
+    border: none;
+    margin: 0;
+    padding: 0;
+}
+
+.linotch-voice-status {
+    color: rgba(255, 255, 255, 0.86);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 0 20px 10px 20px;
+}
+
 /* View 3: System stats rings (CPU, RAM, SSD, GPU) */
 .linotch-stats-view {
     padding: 32px 24px 25px 24px;

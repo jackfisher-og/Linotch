@@ -13,6 +13,7 @@ A GNOME Shell extension that renders a macOS-style notch at the top center of th
   - **View 6 — Notifications**: Browse recent app notifications with app icon, sender/message preview, timestamps, one-click open, dismiss, and clear controls.
   - **View 7 — Audio Controls**: Reacts to any running MPRIS audio app (browsers, Spotify, VLC, MPV, etc.) with app icon, multi-app switcher when multiple players are active, track/tab name, back/play-pause/skip buttons, and a clickable seekable track bar.
 - **Expanded app notifications**: Automatically expands the notch when desktop apps send notifications, showing the app icon on the left with the app name and notification text stacked on the right (hover pauses dismissal, click opens the app, right-click dismisses; overrides default top banners while keeping notifications in GNOME's tray).
+- **Notch Voice Assistant (`Super + I`)**: Press `Super + I` to expand the notch into a focused assistant view featuring an enlarged centered mascot with a blue glow that pulses and tints purple as it hears your voice. Speak any command and pause briefly to execute it automatically—no AI required, and the microphone only listens while the assistant is open (press `Super + I` again at any time to dismiss). Powered by [voiceHelper.py](voiceHelper.py) (local Whisper when available, with a zero-dependency web speech fallback) and [voiceCommands.js](voiceCommands.js).
 - **Notch themes** *(configurable in GNOME Extensions / Extension Manager)*:
   - **Solid** *(default)*: Pure solid black notch.
   - **Frosted Glass**: Dark obsidian frosted glass that blurs the live desktop and open windows behind the notch with a subtle frost rim.
@@ -35,6 +36,26 @@ A GNOME Shell extension that renders a macOS-style notch at the top center of th
   - Night Light
   - Do Not Disturb
   - Workspace Switching
+
+## Notch Voice Assistant (`Super + I`)
+
+Press **`Super + I`** to open the voice assistant and **`Super + I`** again to close it. The notch stays open while listening and automatically runs your command after a short pause (~0.7s) once you finish speaking. If a spoken app or site cannot be found, `"App is unavailable"` is shown underneath the mascot and the assistant stays open so you can try again.
+
+### Available Voice Commands
+
+| Category | Example Commands |
+| --- | --- |
+| **Apps, Websites & Folders** | `"Open Firefox"`, `"Open VS Code"`, `"Open YouTube"`, `"Open GitHub"` *(resolves websites automatically via browser bookmarks/history & live TLD lookup without predefined URLs)*, `"Go to {website}"`, `"Visit {website}"`, `"Open Downloads"` / `"Documents"` / `"Pictures"` / `"Desktop"` / `"Music"` / `"Videos"` / `"Home"` |
+| **Web Search** | `"Search {query}"`, `"Google {query}"`, `"DuckDuckGo {query}"`, `"Look up {query}"` |
+| **Media Controls** | `"Play"` / `"Resume"`, `"Pause"` / `"Stop music"`, `"Play pause"`, `"Next track"` / `"Skip"`, `"Previous track"`, `"Switch player"` |
+| **Volume & Microphone** | `"Volume up"`, `"Volume down"`, `"Set volume to 50"`, `"Mute"`, `"Unmute"`, `"Mute mic"`, `"Unmute mic"` |
+| **Brightness** | `"Brightness up"`, `"Brightness down"`, `"Set brightness to 70"` |
+| **System Toggles** | `"Turn on/off/toggle Wi-Fi"`, `"Bluetooth"`, `"Night Light"`, `"Do Not Disturb"` |
+| **Power Modes** | `"Power saver"`, `"Balanced mode"`, `"Performance mode"` |
+| **Pomodoro & Timers** | `"Start pomodoro"`, `"Pause pomodoro"`, `"Reset pomodoro"`, `"Skip break"` / `"Skip phase"`, `"Set a timer for 5 minutes"`, `"Timer for 30 seconds"`, `"Cancel timer"` |
+| **Windows & Workspaces** | `"Next workspace"`, `"Previous workspace"`, `"Workspace 2"` / `"Go to workspace 3"`, `"Close window"`, `"Maximize"`, `"Unmaximize"`, `"Minimize"`, `"Fullscreen"`, `"Snap left"`, `"Snap right"`, `"Show overview"`, `"Show desktop"`, `"Take screenshot"` |
+| **Notifications & Session** | `"Clear notifications"`, `"Lock screen"`, `"Sleep"` / `"Suspend"` |
+| **Calculator** | `"Calculate 24 times 17"`, `"What is 15 percent of 200"` *(displays the answer directly underneath the mascot)* |
 
 ## Supported GNOME Shell Versions
 

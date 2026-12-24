@@ -54,5 +54,10 @@
       <summary>Use 12-hour time format</summary>
       <description>Display the clock in 12-hour (AM/PM) format instead of 24-hour format.</description>
     </key>
+    <key name="toggle-mascot-shortcut" type="as">
+      <default>['&lt;Super&gt;i']</default>
+      <summary>Toggle mascot spotlight</summary>
+      <description>Keyboard shortcut to expand the notch and display only the enlarged glowing mascot in the center, and collapse it when pressed again.</description>
+    </key>
   </schema>
 </schemalist>

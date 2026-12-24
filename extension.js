@@ -3,7 +3,9 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GnomeDesktop from 'gi://GnomeDesktop';
+import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -17,6 +19,12 @@ import {PomodoroTimer} from './pomodoroTimer.js';
 import {ShelfManager} from './shelfManager.js';
 import {StatsMonitor} from './statsMonitor.js';
 import {StatusMonitor} from './statusMonitor.js';
+import {
+    executeVoiceCommand,
+    formatTimerDuration,
+    parseVoiceCommand,
+} from './voiceCommands.js';
+import {VoiceMonitor} from './voiceMonitor.js';
 
 // Logical dimensions (1x pixels) for compact and expanded notch states
 const COMPACT_WIDTH = 216;
@@ -78,6 +86,8 @@ const SCROLL_COOLDOWN_US = 260_000;
 const EXTERNAL_DRAG_POLL_MS = 90;
 const LIQUID_ANIM_INTERVAL_MS = 16;
 const MASCOT_TRACK_INTERVAL_MS = 20;
+const MASCOT_SPOTLIGHT_KEYBINDING = 'toggle-mascot-shortcut';
+const MASCOT_SPOTLIGHT_SCALE = 1.85;
 
 const THEME_SOLID = 'solid';
 const THEME_FROSTED = 'frosted';
@@ -366,6 +376,7 @@ class NotchInstance {
         this._themeContext = extension._themeContext;
 
         this._isExpanded = false;
+        this._mascotSpotlightActive = false;
         this._activePage = PAGE_CLOCK;
         this._shelfMapped = false;
         this._shelfPointerInside = false;
@@ -411,6 +422,14 @@ class NotchInstance {
 
         this._mascot = null;
         this._mascotRepaintId = null;
+        this._mascotSpotlightView = null;
+        this._spotlightMascot = null;
+        this._spotlightMascotRepaintId = null;
+        this._voiceStatusLabel = null;
+        this._voiceStatusVisible = false;
+        this._voiceLevel = 0;
+        this._voiceLevelTarget = 0;
+        this._mascotGlowPhase = 0;
         this._mascotTrackId = null;
         this._mascotEyeX = 0;
         this._mascotEyeY = 0;
@@ -470,6 +489,9 @@ class NotchInstance {
         this._buildAppNotifView();
         this._container.add_child(this._appNotifView);
 
+        this._buildMascotSpotlightView();
+        this._container.add_child(this._mascotSpotlightView);
+
         this._hoverChangedId = this._container.connect(
             'notify::hover',
             () => this._onHoverChanged()
@@ -507,6 +529,10 @@ class NotchInstance {
 
     get isExpanded() {
         return this._isExpanded;
+    }
+
+    get isMascotSpotlight() {
+        return this._mascotSpotlightActive;
     }
 
     get activePage() {
@@ -547,6 +573,17 @@ class NotchInstance {
         if (this._mascot && this._mascotRepaintId) {
             this._mascot.disconnect(this._mascotRepaintId);
             this._mascotRepaintId = null;
+        }
+
+        if (this._mascotSpotlightView)
+            this._mascotSpotlightView.remove_all_transitions();
+
+        if (this._voiceStatusLabel)
+            this._voiceStatusLabel.remove_all_transitions();
+
+        if (this._spotlightMascot && this._spotlightMascotRepaintId) {
+            this._spotlightMascot.disconnect(this._spotlightMascotRepaintId);
+            this._spotlightMascotRepaintId = null;
         }
 
         if (this._statsView)
@@ -666,6 +703,14 @@ class NotchInstance {
         this._content = null;
         this._dateTimeRow = null;
         this._mascot = null;
+        this._mascotSpotlightView = null;
+        this._spotlightMascot = null;
+        this._voiceStatusLabel = null;
+        this._voiceStatusVisible = false;
+        this._voiceLevel = 0;
+        this._voiceLevelTarget = 0;
+        this._mascotSpotlightActive = false;
+        this._mascotGlowPhase = 0;
         this._statsView = null;
         this._statsRow = null;
         this._statWidgets = null;
@@ -807,6 +852,7 @@ class NotchInstance {
     setMascotShape(shape) {
         this._mascotShape = MASCOT_SHAPES.has(shape) ? shape : 'rectangle';
         this._mascot?.queue_repaint();
+        this._spotlightMascot?.queue_repaint();
     }
 
     setUse12HourTime(enabled) {
@@ -872,7 +918,10 @@ class NotchInstance {
     _computeNotchRadii(width, height) {
         const scaleFactor = this._themeContext?.scale_factor ?? 1;
         const isShelfBridge =
-            this._isExpanded && this._activePage === PAGE_SHELF && this._shelfMapped;
+            this._isExpanded &&
+            !this._mascotSpotlightActive &&
+            this._activePage === PAGE_SHELF &&
+            this._shelfMapped;
 
         if (this._shape === SHAPE_PILL) {
             if (isShelfBridge) {
@@ -1118,8 +1167,99 @@ class NotchInstance {
         this._content.add_child(this._dateTimeRow);
     }
 
+    _buildMascotSpotlightView() {
+        this._spotlightMascot = new St.DrawingArea({
+            style_class: 'linotch-spotlight-mascot',
+            reactive: false,
+            can_focus: false,
+            x_expand: true,
+            y_expand: true,
+        });
+        this._spotlightMascotRepaintId = this._spotlightMascot.connect('repaint', area =>
+            this._drawSpotlightMascot(area)
+        );
+
+        this._voiceStatusLabel = new St.Label({
+            style_class: 'linotch-voice-status',
+            text: '',
+            reactive: false,
+            can_focus: false,
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.END,
+            visible: false,
+            opacity: 0,
+        });
+        this._voiceStatusLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+
+        this._mascotSpotlightView = new St.Widget({
+            style_class: 'linotch-mascot-spotlight',
+            reactive: false,
+            can_focus: false,
+            x_expand: true,
+            y_expand: true,
+            visible: false,
+            opacity: 0,
+            layout_manager: new Clutter.BinLayout(),
+        });
+        this._mascotSpotlightView.add_child(this._spotlightMascot);
+        this._mascotSpotlightView.add_child(this._voiceStatusLabel);
+    }
+
+    setVoiceLevel(level) {
+        if (!this._mascotSpotlightActive)
+            return;
+        this._voiceLevelTarget = Math.max(0, Math.min(1, Number(level) || 0));
+    }
+
+    setVoiceStatus(text, animate = true) {
+        if (!this._voiceStatusLabel)
+            return;
+
+        const hasText = Boolean(text && text.length > 0);
+        const changed = hasText !== this._voiceStatusVisible;
+        this._voiceStatusVisible = hasText;
+        this._voiceStatusLabel.remove_all_transitions();
+
+        if (hasText) {
+            this._voiceStatusLabel.set_text(text);
+            this._voiceStatusLabel.show();
+            const duration = animate ? this._getAnimationDuration(140) : 0;
+            if (duration > 0) {
+                this._voiceStatusLabel.opacity = 0;
+                this._voiceStatusLabel.ease({
+                    opacity: 255,
+                    duration,
+                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                });
+            } else {
+                this._voiceStatusLabel.opacity = 255;
+            }
+        } else {
+            const duration = animate ? this._getAnimationDuration(110) : 0;
+            if (duration > 0 && this._voiceStatusLabel.visible) {
+                this._voiceStatusLabel.ease({
+                    opacity: 0,
+                    duration,
+                    mode: Clutter.AnimationMode.EASE_IN_QUAD,
+                    onComplete: () => {
+                        if (!this._voiceStatusVisible && this._voiceStatusLabel)
+                            this._voiceStatusLabel.hide();
+                    },
+                });
+            } else {
+                this._voiceStatusLabel.opacity = 0;
+                this._voiceStatusLabel.hide();
+            }
+        }
+
+        if (changed)
+            this._spotlightMascot?.queue_repaint();
+    }
+
     _startMascotTracking() {
-        if (this._mascotTrackId || !this._mascot)
+        if (this._mascotTrackId || (!this._mascot && !this._spotlightMascot))
             return;
 
         this._mascotBlinkScale = 1;
@@ -1131,15 +1271,20 @@ class NotchInstance {
             GLib.PRIORITY_DEFAULT,
             MASCOT_TRACK_INTERVAL_MS,
             () => {
-                if (!this._isExpanded || this._activePage !== PAGE_CLOCK || !this._mascot) {
+                const activeMascot = this._mascotSpotlightActive
+                    ? this._spotlightMascot
+                    : this._activePage === PAGE_CLOCK
+                        ? this._mascot
+                        : null;
+                if (!this._isExpanded || !activeMascot) {
                     this._mascotTrackId = null;
                     return GLib.SOURCE_REMOVE;
                 }
 
                 const scaleFactor = this._themeContext?.scale_factor ?? 1;
-                const [mx, my] = this._mascot.get_transformed_position();
-                const mw = this._mascot.get_width();
-                const mh = this._mascot.get_height();
+                const [mx, my] = activeMascot.get_transformed_position();
+                const mw = activeMascot.get_width();
+                const mh = activeMascot.get_height();
 
                 let targetX = 0;
                 let targetY = 0;
@@ -1180,12 +1325,26 @@ class NotchInstance {
                     }
                 }
 
+                let glowAnimated = false;
+                if (this._mascotSpotlightActive) {
+                    const prevVoice = this._voiceLevel;
+                    this._voiceLevel += (this._voiceLevelTarget - this._voiceLevel) * 0.32;
+                    if (Math.abs(this._voiceLevel - prevVoice) > 0.002)
+                        glowAnimated = true;
+
+                    if (this._getAnimationDuration(200) > 0) {
+                        this._mascotGlowPhase = (this._mascotGlowPhase + 0.045) % (2 * Math.PI);
+                        glowAnimated = true;
+                    }
+                }
+
                 if (
+                    glowAnimated ||
                     Math.abs(this._mascotEyeX - prevX) > 0.002 ||
                     Math.abs(this._mascotEyeY - prevY) > 0.002 ||
                     Math.abs(this._mascotBlinkScale - prevBlink) > 0.002
                 ) {
-                    this._mascot.queue_repaint();
+                    activeMascot.queue_repaint();
                 }
 
                 return GLib.SOURCE_CONTINUE;
@@ -1200,6 +1359,7 @@ class NotchInstance {
         }
         this._mascotBlinkScale = 1;
         this._mascotBlinkState = 0;
+        this._mascotGlowPhase = 0;
     }
 
     _drawMascot(area) {
@@ -1210,108 +1370,166 @@ class NotchInstance {
             if (width <= 0 || height <= 0)
                 return;
 
-            const s = this._themeContext?.scale_factor ?? 1;
-            const cx = width / 2;
-            const cy = height / 2;
-            const shape = this._mascotShape ?? 'rectangle';
+            this._drawMascotOnContext(cr, width, height, 1.0, {glow: false});
+        } finally {
+            cr.$dispose();
+        }
+    }
 
-            cr.setOperator(Cairo.Operator.CLEAR);
-            cr.paint();
-            cr.setOperator(Cairo.Operator.OVER);
+    _drawSpotlightMascot(area) {
+        const cr = area.get_context();
 
-            cr.setSourceRGBA(1, 1, 1, 0.96);
+        try {
+            const [width, height] = area.get_surface_size();
+            if (width <= 0 || height <= 0)
+                return;
 
-            let eyeCenterYOffset = 0;
-            let eyeW = 5.0 * s;
-            let baseEyeH = 9.5 * s;
-            let eyeSpacing = 6.5 * s;
-            let maxOffsetX = 5.5 * s;
-            let maxOffsetY = 3.8 * s;
+            const baseScale = this._themeContext?.scale_factor ?? 1;
+            const pulse =
+                this._getAnimationDuration(200) > 0
+                    ? 0.91 + 0.09 * Math.sin(this._mascotGlowPhase)
+                    : 1.0;
+            const voiceBoost = this._voiceLevel * 0.42;
+            const purpleTint =
+                this._voiceLevel > 0.005
+                    ? Math.min(1, Math.pow(this._voiceLevel, 0.7) * 1.15)
+                    : 0;
+            const centerYOffset = this._voiceStatusVisible ? -8 * baseScale : 0;
 
-            if (shape === 'square') {
-                const side = Math.min(32 * s, width - 2 * s, height - 2 * s);
+            this._drawMascotOnContext(cr, width, height, MASCOT_SPOTLIGHT_SCALE, {
+                glow: true,
+                glowIntensity: Math.min(1.45, pulse + voiceBoost),
+                purpleTint,
+                centerYOffset,
+            });
+        } finally {
+            cr.$dispose();
+        }
+    }
+
+    _drawMascotOnContext(
+        cr,
+        width,
+        height,
+        mascotScale,
+        {glow = false, glowIntensity = 1.0, purpleTint = 0, centerYOffset = 0} = {}
+    ) {
+        const baseScale = this._themeContext?.scale_factor ?? 1;
+        if (width <= 4 * baseScale || height <= 4 * baseScale)
+            return;
+
+        const s = baseScale * mascotScale;
+        const cx = width / 2;
+        const cy = height / 2 + centerYOffset;
+        const shape = this._mascotShape ?? 'rectangle';
+
+        cr.setOperator(Cairo.Operator.CLEAR);
+        cr.paint();
+        cr.setOperator(Cairo.Operator.OVER);
+
+        let eyeCenterYOffset = 0;
+        let eyeW = 5.0 * s;
+        let baseEyeH = 9.5 * s;
+        let eyeSpacing = 6.5 * s;
+        let maxOffsetX = 5.5 * s;
+        let maxOffsetY = 3.8 * s;
+
+        let paintShape;
+
+        if (shape === 'square') {
+            const side = Math.min(32 * s, width - 2 * s, height - 2 * s);
+            paintShape = op => {
                 drawRoundedRect(cr, cx - side / 2, cy - side / 2, side, side, 9 * s);
-                cr.fill();
+                op(cr);
+            };
 
-                eyeW = 4.8 * s;
-                baseEyeH = 9.2 * s;
-                eyeSpacing = 5.8 * s;
-                maxOffsetX = 4.2 * s;
-                maxOffsetY = 4.5 * s;
-            } else if (shape === 'circle') {
-                const r = Math.min(16 * s, width / 2 - s, height / 2 - s);
+            eyeW = 4.8 * s;
+            baseEyeH = 9.2 * s;
+            eyeSpacing = 5.8 * s;
+            maxOffsetX = 4.2 * s;
+            maxOffsetY = 4.5 * s;
+        } else if (shape === 'circle') {
+            const r = Math.min(16 * s, width / 2 - s, height / 2 - s);
+            paintShape = op => {
                 cr.newPath();
                 cr.arc(cx, cy, r, 0, 2 * Math.PI);
-                cr.fill();
+                op(cr);
+            };
 
-                eyeW = 4.8 * s;
-                baseEyeH = 9.0 * s;
-                eyeSpacing = 5.6 * s;
-                maxOffsetX = 3.8 * s;
-                maxOffsetY = 4.0 * s;
-            } else if (shape === 'star') {
-                const outerR = Math.min(18.0 * s, width / 2 - s, height / 2 - s);
-                const innerR = outerR * 0.58;
-                const pts = [];
-                for (let i = 0; i < 10; i++) {
-                    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
-                    const r = i % 2 === 0 ? outerR : innerR;
-                    pts.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r + 1.0 * s]);
-                }
+            eyeW = 4.8 * s;
+            baseEyeH = 9.0 * s;
+            eyeSpacing = 5.6 * s;
+            maxOffsetX = 3.8 * s;
+            maxOffsetY = 4.0 * s;
+        } else if (shape === 'star') {
+            const outerR = Math.min(18.0 * s, width / 2 - s, height / 2 - s);
+            const innerR = outerR * 0.58;
+            const pts = [];
+            for (let i = 0; i < 10; i++) {
+                const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+                const r = i % 2 === 0 ? outerR : innerR;
+                pts.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r + 1.0 * s]);
+            }
+            paintShape = op => {
                 drawRoundedPolygon(cr, pts, 4.4 * s);
-                cr.fill();
+                op(cr);
+            };
 
-                eyeCenterYOffset = 1.0 * s;
-                eyeW = 4.0 * s;
-                baseEyeH = 7.2 * s;
-                eyeSpacing = 4.4 * s;
-                maxOffsetX = 2.4 * s;
-                maxOffsetY = 2.4 * s;
-            } else if (shape === 'hexagon') {
-                const r = Math.min(16.8 * s, width / 2 - s, height / 2 - s);
-                const pts = [];
-                for (let i = 0; i < 6; i++) {
-                    const angle = (i * Math.PI) / 3;
-                    pts.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
-                }
+            eyeCenterYOffset = 1.0 * s;
+            eyeW = 4.0 * s;
+            baseEyeH = 7.2 * s;
+            eyeSpacing = 4.4 * s;
+            maxOffsetX = 2.4 * s;
+            maxOffsetY = 2.4 * s;
+        } else if (shape === 'hexagon') {
+            const r = Math.min(16.8 * s, width / 2 - s, height / 2 - s);
+            const pts = [];
+            for (let i = 0; i < 6; i++) {
+                const angle = (i * Math.PI) / 3;
+                pts.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+            }
+            paintShape = op => {
                 drawRoundedPolygon(cr, pts, 5.2 * s);
-                cr.fill();
+                op(cr);
+            };
 
-                eyeW = 4.6 * s;
-                baseEyeH = 8.8 * s;
-                eyeSpacing = 5.4 * s;
-                maxOffsetX = 3.5 * s;
-                maxOffsetY = 3.5 * s;
-            } else if (shape === 'cloud') {
-                // Soft puffy cloud made of smooth circles + rounded base
-                const baseW = Math.min(37 * s, width - 2 * s);
-                const baseH = 14 * s;
+            eyeW = 4.6 * s;
+            baseEyeH = 8.8 * s;
+            eyeSpacing = 5.4 * s;
+            maxOffsetX = 3.5 * s;
+            maxOffsetY = 3.5 * s;
+        } else if (shape === 'cloud') {
+            // Soft puffy cloud made of smooth circles + rounded base
+            const baseW = Math.min(37 * s, width - 2 * s);
+            const baseH = 14 * s;
+            paintShape = op => {
                 drawRoundedRect(cr, cx - baseW / 2, cy - 1 * s, baseW, baseH, 7 * s);
-                cr.fill();
+                op(cr);
 
                 cr.newPath();
                 cr.arc(cx - 10.5 * s, cy - 1.5 * s, 8.2 * s, 0, 2 * Math.PI);
-                cr.fill();
+                op(cr);
 
                 cr.newPath();
                 cr.arc(cx - 0.5 * s, cy - 5.5 * s, 10.2 * s, 0, 2 * Math.PI);
-                cr.fill();
+                op(cr);
 
                 cr.newPath();
                 cr.arc(cx + 10.2 * s, cy - 1.0 * s, 7.8 * s, 0, 2 * Math.PI);
-                cr.fill();
+                op(cr);
+            };
 
-                eyeCenterYOffset = 1.8 * s;
-                eyeW = 4.6 * s;
-                baseEyeH = 8.4 * s;
-                eyeSpacing = 5.8 * s;
-                maxOffsetX = 4.4 * s;
-                maxOffsetY = 3.0 * s;
-            } else if (shape === 'tooth') {
-                // Cute smooth rounded molar tooth (pure cubic Beziers, zero sharp corners)
-                const tx = x => cx + x * s;
-                const ty = y => cy + y * s;
-
+            eyeCenterYOffset = 1.8 * s;
+            eyeW = 4.6 * s;
+            baseEyeH = 8.4 * s;
+            eyeSpacing = 5.8 * s;
+            maxOffsetX = 4.4 * s;
+            maxOffsetY = 3.0 * s;
+        } else if (shape === 'tooth') {
+            // Cute smooth rounded molar tooth (pure cubic Beziers, zero sharp corners)
+            const tx = x => cx + x * s;
+            const ty = y => cy + y * s;
+            paintShape = op => {
                 cr.newPath();
                 cr.moveTo(tx(0), ty(-11.5));
                 // Right crown lobe -> right cheek -> right rounded root
@@ -1326,38 +1544,122 @@ class NotchInstance {
                 cr.curveTo(tx(-12.2), ty(6.5), tx(-14.6), ty(0.5), tx(-14.2), ty(-7.0));
                 cr.curveTo(tx(-13.5), ty(-16.0), tx(-4.5), ty(-16.5), tx(0), ty(-11.5));
                 cr.closePath();
-                cr.fill();
+                op(cr);
+            };
 
-                eyeCenterYOffset = -3.4 * s;
-                eyeW = 4.3 * s;
-                baseEyeH = 8.0 * s;
-                eyeSpacing = 5.1 * s;
-                maxOffsetX = 3.2 * s;
-                maxOffsetY = 2.8 * s;
-            } else {
-                // Default: horizontal rounded rectangle
-                const bodyW = Math.min(40 * s, width - 2 * s);
-                const bodyH = Math.min(26 * s, height - 2 * s);
-                const bodyR = Math.min(9 * s, bodyH * 0.36);
+            eyeCenterYOffset = -3.4 * s;
+            eyeW = 4.3 * s;
+            baseEyeH = 8.0 * s;
+            eyeSpacing = 5.1 * s;
+            maxOffsetX = 3.2 * s;
+            maxOffsetY = 2.8 * s;
+        } else {
+            // Default: horizontal rounded rectangle
+            const bodyW = Math.min(40 * s, width - 2 * s);
+            const bodyH = Math.min(26 * s, height - 2 * s);
+            const bodyR = Math.min(9 * s, bodyH * 0.36);
+            paintShape = op => {
                 drawRoundedRect(cr, cx - bodyW / 2, cy - bodyH / 2, bodyW, bodyH, bodyR);
+                op(cr);
+            };
+        }
+
+        if (glow) {
+            const t = Math.max(0, Math.min(1, purpleTint));
+            const mix = (a, b) => a + (b - a) * t;
+            const glowRadius = Math.min(width * 0.45, height * 0.47);
+            const glowCy = cy + (shape === 'cloud' ? -1.5 * s : 0);
+
+            if (glowRadius > 1) {
+                const grad = new Cairo.RadialGradient(
+                    cx,
+                    glowCy,
+                    Math.max(0.5, glowRadius * 0.12),
+                    cx,
+                    glowCy,
+                    glowRadius
+                );
+                grad.addColorStopRGBA(
+                    0.0,
+                    mix(0.24, 0.74),
+                    mix(0.65, 0.34),
+                    mix(1.0, 1.0),
+                    0.48 * glowIntensity
+                );
+                grad.addColorStopRGBA(
+                    0.38,
+                    mix(0.14, 0.62),
+                    mix(0.52, 0.24),
+                    mix(1.0, 0.98),
+                    0.26 * glowIntensity
+                );
+                grad.addColorStopRGBA(
+                    0.72,
+                    mix(0.06, 0.48),
+                    mix(0.36, 0.14),
+                    mix(0.96, 0.90),
+                    0.08 * glowIntensity
+                );
+                grad.addColorStopRGBA(
+                    1.0,
+                    mix(0.04, 0.38),
+                    mix(0.28, 0.10),
+                    mix(0.92, 0.84),
+                    0.0
+                );
+
+                cr.save();
+                if (shape === 'rectangle' || shape === 'cloud') {
+                    cr.translate(cx, glowCy);
+                    cr.scale(1.22, 1.0);
+                    cr.translate(-cx, -glowCy);
+                }
+                cr.setSource(grad);
+                cr.newPath();
+                cr.arc(cx, glowCy, glowRadius, 0, 2 * Math.PI);
                 cr.fill();
+                cr.restore();
             }
 
-            // Two crisp black rectangular eyes that smoothly track the cursor
-            const eyeH = Math.max(1.5 * s, baseEyeH * this._mascotBlinkScale);
-            const eyeR = Math.min(1.5 * s, eyeW * 0.3, eyeH * 0.45);
-            const ex = cx + this._mascotEyeX * maxOffsetX;
-            const ey = cy + eyeCenterYOffset + this._mascotEyeY * maxOffsetY;
-
-            cr.setSourceRGBA(0, 0, 0, 1);
-            drawRoundedRect(cr, ex - eyeSpacing - eyeW / 2, ey - eyeH / 2, eyeW, eyeH, eyeR);
-            cr.fill();
-
-            drawRoundedRect(cr, ex + eyeSpacing - eyeW / 2, ey - eyeH / 2, eyeW, eyeH, eyeR);
-            cr.fill();
-        } finally {
-            cr.$dispose();
+            // Layered shape-conforming outer halo (tints from blue toward purple on voice)
+            const haloLayers = [
+                {width: 28, r: [0.10, 0.58], g: [0.48, 0.20], b: [1.0, 0.98], a: 0.055},
+                {width: 21, r: [0.14, 0.64], g: [0.54, 0.25], b: [1.0, 1.0], a: 0.08},
+                {width: 15, r: [0.20, 0.70], g: [0.60, 0.30], b: [1.0, 1.0], a: 0.12},
+                {width: 10, r: [0.27, 0.76], g: [0.67, 0.38], b: [1.0, 1.0], a: 0.18},
+                {width: 6, r: [0.38, 0.83], g: [0.75, 0.48], b: [1.0, 1.0], a: 0.28},
+                {width: 3, r: [0.55, 0.90], g: [0.85, 0.64], b: [1.0, 1.0], a: 0.45},
+            ];
+            cr.setLineCap(Cairo.LineCap.ROUND);
+            cr.setLineJoin(Cairo.LineJoin.ROUND);
+            for (const layer of haloLayers) {
+                cr.setLineWidth(layer.width * baseScale);
+                cr.setSourceRGBA(
+                    mix(layer.r[0], layer.r[1]),
+                    mix(layer.g[0], layer.g[1]),
+                    mix(layer.b[0], layer.b[1]),
+                    layer.a * glowIntensity
+                );
+                paintShape(c => c.stroke());
+            }
         }
+
+        // Crisp white mascot body on top of glow
+        cr.setSourceRGBA(1, 1, 1, glow ? 0.99 : 0.96);
+        paintShape(c => c.fill());
+
+        // Two crisp black rectangular eyes that smoothly track the cursor
+        const eyeH = Math.max(1.5 * s, baseEyeH * this._mascotBlinkScale);
+        const eyeR = Math.min(1.5 * s, eyeW * 0.3, eyeH * 0.45);
+        const ex = cx + this._mascotEyeX * maxOffsetX;
+        const ey = cy + eyeCenterYOffset + this._mascotEyeY * maxOffsetY;
+
+        cr.setSourceRGBA(0, 0, 0, 1);
+        drawRoundedRect(cr, ex - eyeSpacing - eyeW / 2, ey - eyeH / 2, eyeW, eyeH, eyeR);
+        cr.fill();
+
+        drawRoundedRect(cr, ex + eyeSpacing - eyeW / 2, ey - eyeH / 2, eyeW, eyeH, eyeR);
+        cr.fill();
     }
 
     _buildStatsView() {
@@ -2962,6 +3264,7 @@ class NotchInstance {
 
     _isInteractionActive() {
         return Boolean(
+            this._mascotSpotlightActive ||
             this._container?.hover ||
             this._shelfPointerInside ||
             this._shelfDragActive
@@ -2971,6 +3274,12 @@ class NotchInstance {
     _onHoverChanged() {
         if (!this._container)
             return;
+
+        if (this._mascotSpotlightActive) {
+            if (!this._container.hover && this._theme === THEME_LIQUID && this._liquidPointerActive > 0)
+                this._startLiquidAnim();
+            return;
+        }
 
         if (this._appNotifActive) {
             if (this._container.hover)
@@ -3093,6 +3402,8 @@ class NotchInstance {
     _onScrollEvent(event) {
         if (!this._isExpanded)
             return Clutter.EVENT_PROPAGATE;
+        if (this._mascotSpotlightActive)
+            return Clutter.EVENT_STOP;
 
         const now = GLib.get_monotonic_time();
         if (now - this._lastScrollUs < SCROLL_COOLDOWN_US)
@@ -3259,7 +3570,128 @@ class NotchInstance {
         }
     }
 
+    setMascotSpotlight(active) {
+        const next = Boolean(active);
+        if (this._mascotSpotlightActive === next)
+            return;
+
+        if (next) {
+            this._clearCloseTimeout();
+            this._extension?._onInstanceExpanding(this);
+
+            this._hideCompactToast(false);
+            this._hideAppNotification(false, {collapse: false});
+
+            const wasFullExpanded =
+                this._isExpanded && !(this._activePage === PAGE_SHELF && this._shelfMapped);
+
+            if (this._shelfMapped || this._activePage === PAGE_SHELF) {
+                this._shelfMapped = false;
+                this._shelfPointerInside = false;
+                this._shelfDragActive = false;
+                this._extension?._releaseShelf(this);
+            }
+
+            this._hideViewHeader();
+            this._hideDotsRow();
+            this._hideInlineViewsImmediate();
+
+            this._mascotSpotlightActive = true;
+            this._isExpanded = true;
+            this._scrollAccum = 0;
+            this._mascotGlowPhase = 0;
+            this._voiceLevel = 0;
+            this._voiceLevelTarget = 0;
+            this.setVoiceStatus(null, false);
+
+            this._updateGeometry(true);
+            this._startMascotTracking();
+            this._spotlightMascot?.queue_repaint();
+
+            if (this._mascotSpotlightView) {
+                const scaleFactor = this._themeContext?.scale_factor ?? 1;
+                this._mascotSpotlightView.remove_all_transitions();
+                this._mascotSpotlightView.show();
+
+                const duration = this._getAnimationDuration(180);
+                const delay = wasFullExpanded ? 0 : this._getAnimationDuration(50);
+
+                if (duration === 0) {
+                    this._mascotSpotlightView.opacity = 255;
+                    this._mascotSpotlightView.translation_y = 0;
+                } else {
+                    this._mascotSpotlightView.opacity = 0;
+                    this._mascotSpotlightView.translation_y = wasFullExpanded ? 0 : -6 * scaleFactor;
+                    this._mascotSpotlightView.ease({
+                        opacity: 255,
+                        translation_y: 0,
+                        duration,
+                        delay,
+                        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                    });
+                }
+            }
+
+            this._extension?._syncActiveMonitors();
+        } else {
+            this._mascotSpotlightActive = false;
+            this._isExpanded = false;
+            this._activePage = PAGE_CLOCK;
+            this._scrollAccum = 0;
+            this._voiceLevel = 0;
+            this._voiceLevelTarget = 0;
+            this.setVoiceStatus(null, false);
+            this._clearCloseTimeout();
+            this._stopMascotTracking();
+
+            if (this._mascotSpotlightView) {
+                const scaleFactor = this._themeContext?.scale_factor ?? 1;
+                this._mascotSpotlightView.remove_all_transitions();
+                const duration = this._getAnimationDuration(100);
+
+                if (duration === 0) {
+                    this._mascotSpotlightView.opacity = 0;
+                    this._mascotSpotlightView.translation_y = 0;
+                    this._mascotSpotlightView.hide();
+                } else {
+                    this._mascotSpotlightView.ease({
+                        opacity: 0,
+                        translation_y: -6 * scaleFactor,
+                        duration,
+                        mode: Clutter.AnimationMode.EASE_IN_QUAD,
+                        onComplete: () => {
+                            if (!this._mascotSpotlightActive && this._mascotSpotlightView) {
+                                this._mascotSpotlightView.translation_y = 0;
+                                this._mascotSpotlightView.hide();
+                            }
+                        },
+                    });
+                }
+            }
+
+            this._extension?._syncActiveMonitors();
+
+            const pending = this._pendingAppNotif;
+            const pendingAge = GLib.get_monotonic_time() - this._pendingAppNotifUs;
+            this._pendingAppNotif = null;
+            this._pendingAppNotifUs = 0;
+
+            if (pending && pendingAge <= APP_NOTIF_PENDING_TTL_US) {
+                this._showAppNotification(pending);
+            } else {
+                if (pending?.notification)
+                    this._extension?._notificationMonitor?.dismissNotification(pending.notification);
+                this._updateGeometry(true);
+            }
+        }
+    }
+
     _setExpanded(expanded, initialPage = PAGE_CLOCK) {
+        if (!expanded && this._mascotSpotlightActive) {
+            this.setMascotSpotlight(false);
+            return;
+        }
+
         if (this._isExpanded === expanded)
             return;
 
@@ -3636,7 +4068,11 @@ class NotchInstance {
         }
 
         const scaleFactor = this._themeContext?.scale_factor ?? 1;
-        const isShelfBridge = this._isExpanded && this._activePage === PAGE_SHELF && this._shelfMapped;
+        const isShelfBridge =
+            this._isExpanded &&
+            !this._mascotSpotlightActive &&
+            this._activePage === PAGE_SHELF &&
+            this._shelfMapped;
         const isNotifExpanded = !this._isExpanded && this._appNotifActive;
         const isAnyExpanded = this._isExpanded || isNotifExpanded;
 
@@ -3824,6 +4260,8 @@ export default class LinotchExtension extends Extension {
 
         this._externalDragActive = false;
         this._externalDragPollId = null;
+        this._voiceTimerId = null;
+        this._voiceDelayedIds = new Set();
 
         this._settingsChangedId = this._settings.connect(
             'changed::show-on-all-displays',
@@ -3925,6 +4363,23 @@ export default class LinotchExtension extends Extension {
                 instance._onMediaUpdated(state);
         });
 
+        this._voiceMonitor = new VoiceMonitor(this.dir, {
+            onLevel: level => {
+                const active = this._getMascotSpotlightInstance();
+                active?.setVoiceLevel(level);
+            },
+            onSpeechStart: () => {
+                const active = this._getMascotSpotlightInstance();
+                active?.setVoiceStatus(null);
+            },
+            onTranscript: text => {
+                this._handleVoiceTranscript(text);
+            },
+            onError: message => {
+                console.warn(`Linotch voice: ${message}`);
+            },
+        });
+
         this._shelfManager = new ShelfManager(this.dir, {
             onWindowMapped: () => this._shelfOwner?._onShelfWindowMapped(),
             onWindowHidden: () => this._shelfOwner?._onShelfWindowHidden(),
@@ -3947,6 +4402,168 @@ export default class LinotchExtension extends Extension {
         this._shelfManager.setTheme(this._notchTheme);
         this._setupSystemDateMenuSuppression();
         this._syncMonitors();
+
+        Main.wm.addKeybinding(
+            MASCOT_SPOTLIGHT_KEYBINDING,
+            this._settings,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT ?? Meta.KeyBindingFlags.NONE,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            () => this._toggleMascotSpotlight()
+        );
+        this._keybindingRegistered = true;
+    }
+
+    _getMascotSpotlightInstance() {
+        if (!this._instances)
+            return null;
+        for (const instance of this._instances.values()) {
+            if (instance.isMascotSpotlight)
+                return instance;
+        }
+        return null;
+    }
+
+    _handleVoiceTranscript(text) {
+        const cmd = parseVoiceCommand(text);
+        if (!cmd)
+            return;
+
+        executeVoiceCommand(cmd, {
+            statusMonitor: this._statusMonitor,
+            mediaMonitor: this._mediaMonitor,
+            pomodoroTimer: this._pomodoroTimer,
+            notificationMonitor: this._notificationMonitor,
+            closeSpotlight: () => {
+                const active = this._getMascotSpotlightInstance();
+                active?.setMascotSpotlight(false);
+            },
+            showSpotlightStatus: message => {
+                const active = this._getMascotSpotlightInstance();
+                active?.setVoiceStatus(message);
+            },
+            showToast: notification => {
+                if (!this._instances)
+                    return;
+                for (const instance of this._instances.values())
+                    instance._showCompactNotification(notification);
+            },
+            resolveSite: (query, allowLucky, cb) => {
+                if (!this._voiceMonitor) {
+                    cb(null);
+                    return;
+                }
+                this._voiceMonitor.resolveSite(query, allowLucky, cb);
+            },
+            startVoiceTimer: seconds => this._startVoiceTimer(seconds),
+            cancelVoiceTimer: () => this._cancelVoiceTimer(),
+            hasActiveVoiceTimer: () => Boolean(this._voiceTimerId),
+            scheduleDelayed: (delayMs, fn) => this._scheduleVoiceDelayed(delayMs, fn),
+        });
+    }
+
+    _scheduleVoiceDelayed(delayMs, fn) {
+        if (!this._voiceDelayedIds)
+            return;
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+            this._voiceDelayedIds?.delete(id);
+            fn();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._voiceDelayedIds.add(id);
+    }
+
+    _clearVoiceDelayed() {
+        if (!this._voiceDelayedIds)
+            return;
+        for (const id of this._voiceDelayedIds)
+            GLib.Source.remove(id);
+        this._voiceDelayedIds.clear();
+    }
+
+    _startVoiceTimer(seconds) {
+        this._clearVoiceTimer();
+        const label = formatTimerDuration(seconds);
+
+        if (this._instances) {
+            for (const instance of this._instances.values()) {
+                instance._showCompactNotification({
+                    iconName: 'alarm-symbolic',
+                    label: 'Timer',
+                    value: label,
+                    color: '#ff9f0a',
+                });
+            }
+        }
+
+        this._voiceTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
+            this._voiceTimerId = null;
+
+            if (this._instances) {
+                for (const instance of this._instances.values()) {
+                    instance._showCompactNotification({
+                        iconName: 'alarm-symbolic',
+                        label: 'Timer Done',
+                        value: label,
+                        color: '#30d158',
+                    });
+                }
+            }
+
+            try {
+                const player = global.display?.get_sound_player?.();
+                player?.play_from_theme('alarm-clock-elapsed', 'Timer finished', null);
+            } catch (_e) {
+                // Ignore sound playback errors
+            }
+
+            try {
+                Main.notify('Timer Done', `Your ${label} timer has finished.`);
+            } catch (_e) {
+                // Ignore notification errors
+            }
+
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _cancelVoiceTimer() {
+        const hadTimer = Boolean(this._voiceTimerId);
+        this._clearVoiceTimer();
+        if (hadTimer && this._instances) {
+            for (const instance of this._instances.values()) {
+                instance._showCompactNotification({
+                    iconName: 'alarm-symbolic',
+                    label: 'Timer',
+                    value: 'Cancelled',
+                    color: '#8e8e93',
+                });
+            }
+        }
+    }
+
+    _clearVoiceTimer() {
+        if (this._voiceTimerId) {
+            GLib.Source.remove(this._voiceTimerId);
+            this._voiceTimerId = null;
+        }
+    }
+
+    _toggleMascotSpotlight() {
+        if (!this._instances || this._instances.size === 0)
+            return;
+
+        let closedAny = false;
+        for (const instance of this._instances.values()) {
+            if (instance.isMascotSpotlight) {
+                instance.setMascotSpotlight(false);
+                closedAny = true;
+            }
+        }
+        if (closedAny)
+            return;
+
+        const target = this._getActiveAppNotifInstance();
+        target?.setMascotSpotlight(true);
     }
 
     _setupSystemDateMenuSuppression() {
@@ -4199,6 +4816,13 @@ export default class LinotchExtension extends Extension {
     }
 
     disable() {
+        if (this._keybindingRegistered) {
+            Main.wm.removeKeybinding(MASCOT_SPOTLIGHT_KEYBINDING);
+            this._keybindingRegistered = false;
+        }
+        this._clearVoiceTimer();
+        this._clearVoiceDelayed();
+        this._voiceDelayedIds = null;
         this._restoreSystemDateMenu();
         this._stopExternalDragPoll();
         this._externalDragActive = false;
@@ -4288,6 +4912,11 @@ export default class LinotchExtension extends Extension {
         if (this._mediaMonitor) {
             this._mediaMonitor.destroy();
             this._mediaMonitor = null;
+        }
+
+        if (this._voiceMonitor) {
+            this._voiceMonitor.destroy();
+            this._voiceMonitor = null;
         }
 
         this._themeContext = null;
@@ -4402,7 +5031,12 @@ export default class LinotchExtension extends Extension {
 
         let needsStats = false;
         let needsMediaPos = false;
+        let needsVoice = false;
         for (const instance of this._instances.values()) {
+            if (instance.isMascotSpotlight) {
+                needsVoice = true;
+                continue;
+            }
             if (!instance.isExpanded)
                 continue;
             if (instance.activePage === PAGE_STATS)
@@ -4420,6 +5054,13 @@ export default class LinotchExtension extends Extension {
 
         if (this._mediaMonitor)
             this._mediaMonitor.setPositionTracking(needsMediaPos);
+
+        if (this._voiceMonitor) {
+            if (needsVoice)
+                this._voiceMonitor.start();
+            else
+                this._voiceMonitor.stop();
+        }
     }
 
     _onExternalDragBegin() {
@@ -4453,6 +5094,9 @@ export default class LinotchExtension extends Extension {
                 const topDepth = 72 * scaleFactor;
 
                 for (const instance of this._instances.values()) {
+                    if (instance.isMascotSpotlight)
+                        continue;
+
                     const monitor = instance._getMonitor();
                     if (!monitor)
                         continue;

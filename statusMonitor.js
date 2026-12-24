@@ -83,6 +83,10 @@ export class StatusMonitor {
 
         this._proxies = [];
         this._settingsMonitors = [];
+        this._wifiProxy = null;
+        this._rfkillProxy = null;
+        this._powerProfilesProxy = null;
+        this._gsdBrightnessProxy = null;
 
         this._lastWifi = null;
         this._lastBluetooth = null;
@@ -170,6 +174,10 @@ export class StatusMonitor {
                 entry.proxy.disconnect(entry.signalId);
         }
         this._proxies = [];
+        this._wifiProxy = null;
+        this._rfkillProxy = null;
+        this._powerProfilesProxy = null;
+        this._gsdBrightnessProxy = null;
 
         for (const entry of this._settingsMonitors) {
             if (entry.signalId)
@@ -368,6 +376,7 @@ export class StatusMonitor {
             '/org/freedesktop/NetworkManager',
             'org.freedesktop.NetworkManager',
             proxy => {
+                this._wifiProxy = proxy;
                 const prop = proxy.get_cached_property('WirelessEnabled');
                 if (prop)
                     this._lastWifi = prop.unpack();
@@ -407,6 +416,7 @@ export class StatusMonitor {
             '/org/gnome/SettingsDaemon/Rfkill',
             'org.gnome.SettingsDaemon.Rfkill',
             proxy => {
+                this._rfkillProxy = proxy;
                 const airplaneProp = proxy.get_cached_property('AirplaneMode');
                 if (airplaneProp)
                     this._lastAirplaneMode = airplaneProp.unpack();
@@ -470,6 +480,7 @@ export class StatusMonitor {
                     this._setupPowerProfilesLegacy();
                 return;
             }
+            this._powerProfilesProxy = proxy;
             const prop = proxy.get_cached_property('ActiveProfile');
             if (prop)
                 this._lastPowerProfile = prop.unpack();
@@ -510,6 +521,7 @@ export class StatusMonitor {
             '/net/hadess/PowerProfiles',
             'net.hadess.PowerProfiles',
             proxy => {
+                this._powerProfilesProxy = proxy;
                 const prop = proxy.get_cached_property('ActiveProfile');
                 if (prop)
                     this._lastPowerProfile = prop.unpack();
@@ -768,6 +780,7 @@ export class StatusMonitor {
             '/org/gnome/SettingsDaemon/Power',
             'org.gnome.SettingsDaemon.Power.Screen',
             proxy => {
+                this._gsdBrightnessProxy = proxy;
                 const prop = proxy.get_cached_property('Brightness');
                 if (prop) {
                     const val = prop.unpack();
@@ -1108,5 +1121,212 @@ export class StatusMonitor {
             value: inUse ? 'In Use' : 'Not in Use',
             color: inUse ? COLORS.CAMERA_IN_USE : COLORS.OFF,
         });
+    }
+
+    // --- Interactive system controls (used by voice commands) ---
+
+    setVolumePercent(percent) {
+        const sink = this._activeSink ?? this._mixerControl?.get_default_sink?.();
+        if (!sink || !this._mixerControl)
+            return false;
+
+        const maxVol = this._mixerControl.get_vol_max_norm();
+        if (!maxVol || maxVol <= 0)
+            return false;
+
+        const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+        if (clamped > 0 && sink.is_muted)
+            sink.change_is_muted(false);
+        sink.volume = Math.round((clamped / 100) * maxVol);
+        sink.push_volume();
+        return true;
+    }
+
+    adjustVolume(deltaPercent) {
+        const sink = this._activeSink ?? this._mixerControl?.get_default_sink?.();
+        if (!sink || !this._mixerControl)
+            return false;
+
+        const maxVol = this._mixerControl.get_vol_max_norm();
+        if (!maxVol || maxVol <= 0)
+            return false;
+
+        const current = Math.round((sink.volume / maxVol) * 100);
+        return this.setVolumePercent(current + deltaPercent);
+    }
+
+    setOutputMuted(muted) {
+        const sink = this._activeSink ?? this._mixerControl?.get_default_sink?.();
+        if (!sink)
+            return false;
+
+        sink.change_is_muted(Boolean(muted));
+        return true;
+    }
+
+    setMicMuted(muted) {
+        const source = this._activeSource ?? this._mixerControl?.get_default_source?.();
+        if (!source)
+            return false;
+
+        source.change_is_muted(Boolean(muted));
+        return true;
+    }
+
+    setBrightnessPercent(percent) {
+        const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+        const scale = this._brightnessScale ?? Main.brightnessManager?.globalScale;
+        if (scale) {
+            scale.value = clamped / 100;
+            return true;
+        }
+
+        if (this._gsdBrightnessProxy) {
+            this._setDBusProperty(
+                this._gsdBrightnessProxy,
+                'org.gnome.SettingsDaemon.Power.Screen',
+                'Brightness',
+                new GLib.Variant('i', clamped)
+            );
+            return true;
+        }
+
+        return false;
+    }
+
+    adjustBrightness(deltaPercent) {
+        const scale = this._brightnessScale ?? Main.brightnessManager?.globalScale;
+        let current = this._lastBrightnessPercent;
+        if (scale)
+            current = Math.round(scale.value * 100);
+        if (typeof current !== 'number')
+            current = 50;
+        return this.setBrightnessPercent(current + deltaPercent);
+    }
+
+    setWifiEnabled(enabled) {
+        if (!this._wifiProxy)
+            return false;
+        this._setDBusProperty(
+            this._wifiProxy,
+            'org.freedesktop.NetworkManager',
+            'WirelessEnabled',
+            new GLib.Variant('b', Boolean(enabled))
+        );
+        return true;
+    }
+
+    toggleWifi() {
+        const current =
+            this._wifiProxy?.get_cached_property('WirelessEnabled')?.unpack() ??
+            this._lastWifi ??
+            true;
+        return this.setWifiEnabled(!current);
+    }
+
+    setBluetoothEnabled(enabled) {
+        if (!this._rfkillProxy)
+            return false;
+        this._setDBusProperty(
+            this._rfkillProxy,
+            'org.gnome.SettingsDaemon.Rfkill',
+            'BluetoothAirplaneMode',
+            new GLib.Variant('b', !enabled)
+        );
+        return true;
+    }
+
+    toggleBluetooth() {
+        const btAirplane =
+            this._rfkillProxy?.get_cached_property('BluetoothAirplaneMode')?.unpack();
+        const current = typeof btAirplane === 'boolean' ? !btAirplane : (this._lastBluetooth ?? true);
+        return this.setBluetoothEnabled(!current);
+    }
+
+    setNightLightEnabled(enabled) {
+        return this._setBooleanGSetting(
+            'org.gnome.settings-daemon.plugins.color',
+            'night-light-enabled',
+            Boolean(enabled)
+        );
+    }
+
+    toggleNightLight() {
+        const current = this._getBooleanGSetting(
+            'org.gnome.settings-daemon.plugins.color',
+            'night-light-enabled'
+        );
+        if (current === null)
+            return false;
+        return this.setNightLightEnabled(!current);
+    }
+
+    setDoNotDisturbEnabled(enabled) {
+        return this._setBooleanGSetting(
+            'org.gnome.desktop.notifications',
+            'show-banners',
+            !enabled
+        );
+    }
+
+    toggleDoNotDisturb() {
+        const showBanners = this._getBooleanGSetting(
+            'org.gnome.desktop.notifications',
+            'show-banners'
+        );
+        if (showBanners === null)
+            return false;
+        return this.setDoNotDisturbEnabled(showBanners);
+    }
+
+    setPowerProfile(profile) {
+        if (!this._powerProfilesProxy)
+            return false;
+        const iface = this._powerProfilesProxy.g_interface_name || 'org.freedesktop.UPower.PowerProfiles';
+        this._setDBusProperty(
+            this._powerProfilesProxy,
+            iface,
+            'ActiveProfile',
+            new GLib.Variant('s', profile)
+        );
+        return true;
+    }
+
+    _setDBusProperty(proxy, interfaceName, propertyName, valueVariant) {
+        try {
+            proxy.call(
+                'org.freedesktop.DBus.Properties.Set',
+                new GLib.Variant('(ssv)', [interfaceName, propertyName, valueVariant]),
+                Gio.DBusCallFlags.NONE,
+                -1,
+                this._cancellable,
+                null
+            );
+        } catch (_e) {
+            // Ignore DBus write errors
+        }
+    }
+
+    _getBooleanGSetting(schemaId, key) {
+        const entry = this._settingsMonitors.find(e => e.settings?.schema_id === schemaId);
+        if (entry?.settings)
+            return entry.settings.get_boolean(key);
+        const schemaSource = Gio.SettingsSchemaSource.get_default();
+        if (!schemaSource?.lookup(schemaId, true))
+            return null;
+        return new Gio.Settings({schema_id: schemaId}).get_boolean(key);
+    }
+
+    _setBooleanGSetting(schemaId, key, value) {
+        const entry = this._settingsMonitors.find(e => e.settings?.schema_id === schemaId);
+        if (entry?.settings) {
+            entry.settings.set_boolean(key, value);
+            return true;
+        }
+        const schemaSource = Gio.SettingsSchemaSource.get_default();
+        if (!schemaSource?.lookup(schemaId, true))
+            return false;
+        new Gio.Settings({schema_id: schemaId}).set_boolean(key, value);
+        return true;
     }
 }
