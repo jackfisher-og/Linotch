@@ -3015,12 +3015,30 @@ class NotchInstance {
         this._syncPrivacyOverlay();
     }
 
+    _isPrivacyOverlayAllowed() {
+        return (
+            !this._isExpanded &&
+            !this._mascotSpotlightActive &&
+            !this._appNotifActive &&
+            !this._toastVisible
+        );
+    }
+
     _syncPrivacyOverlay() {
         if (!this._privacyOverlay)
             return;
 
-        const camTarget = !this._toastVisible && this._cameraActive ? 1 : 0;
-        const micTarget = !this._toastVisible && this._micActive ? 1 : 0;
+        if (this._isExpanded || this._mascotSpotlightActive || this._appNotifActive) {
+            this._stopPrivacyPulse();
+            this._cameraDotAlpha = 0;
+            this._micDotAlpha = 0;
+            this._privacyOverlay.hide();
+            return;
+        }
+
+        const allowed = this._isPrivacyOverlayAllowed();
+        const camTarget = allowed && this._cameraActive ? 1 : 0;
+        const micTarget = allowed && this._micActive ? 1 : 0;
         const hasAnyActive = camTarget > 0 || micTarget > 0;
         const hasAnyVisible = this._cameraDotAlpha > 0 || this._micDotAlpha > 0;
 
@@ -3063,8 +3081,17 @@ class NotchInstance {
                     return GLib.SOURCE_REMOVE;
                 }
 
-                const camTarget = !this._toastVisible && this._cameraActive ? 1 : 0;
-                const micTarget = !this._toastVisible && this._micActive ? 1 : 0;
+                if (this._isExpanded || this._mascotSpotlightActive || this._appNotifActive) {
+                    this._cameraDotAlpha = 0;
+                    this._micDotAlpha = 0;
+                    this._privacyOverlay.hide();
+                    this._privacyPulseId = null;
+                    return GLib.SOURCE_REMOVE;
+                }
+
+                const allowed = this._isPrivacyOverlayAllowed();
+                const camTarget = allowed && this._cameraActive ? 1 : 0;
+                const micTarget = allowed && this._micActive ? 1 : 0;
                 const step = 0.25;
 
                 if (this._cameraDotAlpha < camTarget)
@@ -3424,6 +3451,7 @@ class NotchInstance {
 
         const wasActive = this._appNotifActive;
         this._appNotifActive = true;
+        this._syncPrivacyOverlay();
 
         if (!wasActive)
             this._updateGeometry(true);
@@ -3473,6 +3501,7 @@ class NotchInstance {
             return;
 
         this._appNotifActive = false;
+        this._syncPrivacyOverlay();
 
         if (this._appNotifView) {
             const scaleFactor = this._themeContext?.scale_factor ?? 1;
@@ -3943,6 +3972,7 @@ class NotchInstance {
             this._cancelMascotWink();
             this._mascotSpotlightActive = true;
             this._isExpanded = true;
+            this._syncPrivacyOverlay();
             this._scrollAccum = 0;
             this._mascotGlowPhase = 0;
             this._voiceLevel = 0;
@@ -4030,6 +4060,7 @@ class NotchInstance {
                 if (pending?.notification)
                     this._extension?._notificationMonitor?.dismissNotification(pending.notification);
                 this._updateGeometry(true);
+                this._syncPrivacyOverlay();
             }
         }
     }
@@ -4050,6 +4081,7 @@ class NotchInstance {
         this._scrollAccum = 0;
 
         if (expanded) {
+            this._syncPrivacyOverlay();
             this._hideCompactToast(false);
             this._hideAppNotification(false, {collapse: false});
             this._activePage = initialPage;
@@ -4115,6 +4147,7 @@ class NotchInstance {
                 if (pending?.notification)
                     this._extension?._notificationMonitor?.dismissNotification(pending.notification);
                 this._updateGeometry(true);
+                this._syncPrivacyOverlay();
             }
         }
     }
