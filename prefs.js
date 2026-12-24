@@ -34,132 +34,7 @@ const MASCOT_SHAPES = [
 export default class LinotchPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
-
-        const page = new Adw.PreferencesPage({
-            title: 'General',
-            icon_name: 'preferences-desktop-display-symbolic',
-        });
-        window.add(page);
-
-        const appearanceGroup = new Adw.PreferencesGroup({
-            title: 'Appearance',
-            description: 'Customize the visual material and glass effect of the notch.',
-        });
-        page.add(appearanceGroup);
-
-        const themeModel = Gtk.StringList.new(THEMES.map(t => t.label));
-        const themeRow = new Adw.ComboRow({
-            title: 'Notch theme',
-            subtitle: 'Choose between solid black, dark frosted glass, or refractive liquid glass',
-            model: themeModel,
-        });
-
-        const syncComboFromSettings = () => {
-            const current = settings.get_string('notch-theme');
-            const idx = Math.max(0, THEMES.findIndex(t => t.id === current));
-            if (themeRow.selected !== idx)
-                themeRow.selected = idx;
-        };
-
-        syncComboFromSettings();
-
-        themeRow.connect('notify::selected', () => {
-            const chosen = THEMES[themeRow.selected];
-            if (chosen && settings.get_string('notch-theme') !== chosen.id)
-                settings.set_string('notch-theme', chosen.id);
-        });
-
-        const themeChangedId = settings.connect('changed::notch-theme', syncComboFromSettings);
-        appearanceGroup.add(themeRow);
-
-        const shapeModel = Gtk.StringList.new(SHAPES.map(s => s.label));
-        const shapeRow = new Adw.ComboRow({
-            title: 'Notch shape',
-            subtitle: 'Choose between a MacOS-style top notch or a floating pill shape',
-            model: shapeModel,
-        });
-
-        const syncShapeFromSettings = () => {
-            const current = settings.get_string('notch-shape');
-            const idx = Math.max(0, SHAPES.findIndex(s => s.id === current));
-            if (shapeRow.selected !== idx)
-                shapeRow.selected = idx;
-        };
-
-        syncShapeFromSettings();
-
-        shapeRow.connect('notify::selected', () => {
-            const chosen = SHAPES[shapeRow.selected];
-            if (chosen && settings.get_string('notch-shape') !== chosen.id)
-                settings.set_string('notch-shape', chosen.id);
-        });
-
-        const shapeChangedId = settings.connect('changed::notch-shape', syncShapeFromSettings);
-        appearanceGroup.add(shapeRow);
-
-        const widthModel = Gtk.StringList.new(IDLE_WIDTHS.map(w => w.label));
-        const widthRow = new Adw.ComboRow({
-            title: 'Idle notch width',
-            subtitle: 'Adjust the width of the compact idling notch',
-            model: widthModel,
-        });
-
-        const syncWidthFromSettings = () => {
-            const current = settings.get_string('idle-width');
-            const idx = Math.max(0, IDLE_WIDTHS.findIndex(w => w.id === current));
-            if (widthRow.selected !== idx)
-                widthRow.selected = idx;
-        };
-
-        syncWidthFromSettings();
-
-        widthRow.connect('notify::selected', () => {
-            const chosen = IDLE_WIDTHS[widthRow.selected];
-            if (chosen && settings.get_string('idle-width') !== chosen.id)
-                settings.set_string('idle-width', chosen.id);
-        });
-
-        const widthChangedId = settings.connect('changed::idle-width', syncWidthFromSettings);
-        appearanceGroup.add(widthRow);
-
-        const mascotModel = Gtk.StringList.new(MASCOT_SHAPES.map(m => m.label));
-        const mascotRow = new Adw.ComboRow({
-            title: 'Mascot shape',
-            subtitle: 'Choose the shape of the cursor-following mascot on the Date & Time view',
-            model: mascotModel,
-        });
-
-        const syncMascotFromSettings = () => {
-            const current = settings.get_string('mascot-shape');
-            const idx = Math.max(0, MASCOT_SHAPES.findIndex(m => m.id === current));
-            if (mascotRow.selected !== idx)
-                mascotRow.selected = idx;
-        };
-
-        syncMascotFromSettings();
-
-        mascotRow.connect('notify::selected', () => {
-            const chosen = MASCOT_SHAPES[mascotRow.selected];
-            if (chosen && settings.get_string('mascot-shape') !== chosen.id)
-                settings.set_string('mascot-shape', chosen.id);
-        });
-
-        const mascotChangedId = settings.connect('changed::mascot-shape', syncMascotFromSettings);
-        appearanceGroup.add(mascotRow);
-
-        window.connect('close-request', () => {
-            settings.disconnect(themeChangedId);
-            settings.disconnect(shapeChangedId);
-            settings.disconnect(widthChangedId);
-            settings.disconnect(mascotChangedId);
-            return false;
-        });
-
-        const displayGroup = new Adw.PreferencesGroup({
-            title: 'Display',
-            description: 'Choose which displays show the Linotch notch.',
-        });
-        page.add(displayGroup);
+        const signalIds = [];
 
         const addSwitchRow = (group, key, title, subtitle) => {
             if (typeof Adw.SwitchRow === 'function') {
@@ -176,6 +51,84 @@ export default class LinotchPreferences extends ExtensionPreferences {
             }
         };
 
+        const addComboRow = (group, key, title, subtitle, items) => {
+            const model = Gtk.StringList.new(items.map(item => item.label));
+            const row = new Adw.ComboRow({title, subtitle, model});
+
+            const syncFromSettings = () => {
+                const current = settings.get_string(key);
+                const idx = Math.max(0, items.findIndex(item => item.id === current));
+                if (row.selected !== idx)
+                    row.selected = idx;
+            };
+
+            syncFromSettings();
+
+            row.connect('notify::selected', () => {
+                const chosen = items[row.selected];
+                if (chosen && settings.get_string(key) !== chosen.id)
+                    settings.set_string(key, chosen.id);
+            });
+
+            signalIds.push(settings.connect(`changed::${key}`, syncFromSettings));
+            group.add(row);
+        };
+
+        // Panel 1: Appearance
+        const appearancePage = new Adw.PreferencesPage({
+            title: 'Appearance',
+            icon_name: 'preferences-desktop-appearance-symbolic',
+        });
+        window.add(appearancePage);
+
+        const appearanceGroup = new Adw.PreferencesGroup({
+            title: 'Appearance',
+            description: 'Customize the visual material, shape, and mascot of the notch.',
+        });
+        appearancePage.add(appearanceGroup);
+
+        addComboRow(
+            appearanceGroup,
+            'notch-theme',
+            'Notch theme',
+            'Choose between solid black, dark frosted glass, or refractive liquid glass',
+            THEMES
+        );
+        addComboRow(
+            appearanceGroup,
+            'notch-shape',
+            'Notch shape',
+            'Choose between a MacOS-style top notch or a floating pill shape',
+            SHAPES
+        );
+        addComboRow(
+            appearanceGroup,
+            'idle-width',
+            'Idle notch width',
+            'Adjust the width of the compact idling notch',
+            IDLE_WIDTHS
+        );
+        addComboRow(
+            appearanceGroup,
+            'mascot-shape',
+            'Mascot shape',
+            'Choose the shape of the cursor-following mascot on the Date & Time view',
+            MASCOT_SHAPES
+        );
+
+        // Panel 2: Display & Time
+        const displayPage = new Adw.PreferencesPage({
+            title: 'Display & Time',
+            icon_name: 'preferences-desktop-display-symbolic',
+        });
+        window.add(displayPage);
+
+        const displayGroup = new Adw.PreferencesGroup({
+            title: 'Display',
+            description: 'Choose which displays show the Linotch notch.',
+        });
+        displayPage.add(displayGroup);
+
         addSwitchRow(
             displayGroup,
             'show-on-all-displays',
@@ -187,7 +140,7 @@ export default class LinotchPreferences extends ExtensionPreferences {
             title: 'Date & Time',
             description: 'Configure how the time is displayed on the main view.',
         });
-        page.add(clockGroup);
+        displayPage.add(clockGroup);
 
         addSwitchRow(
             clockGroup,
@@ -196,11 +149,18 @@ export default class LinotchPreferences extends ExtensionPreferences {
             'Display the clock in 12-hour (AM/PM) format instead of 24-hour format'
         );
 
+        // Panel 3: Voice Assistant
+        const voicePage = new Adw.PreferencesPage({
+            title: 'Voice Assistant',
+            icon_name: 'audio-input-microphone-symbolic',
+        });
+        window.add(voicePage);
+
         const voiceGroup = new Adw.PreferencesGroup({
             title: 'Voice Assistant',
             description: 'Configure hands-free activation for the notch voice assistant.',
         });
-        page.add(voiceGroup);
+        voicePage.add(voiceGroup);
 
         addSwitchRow(
             voiceGroup,
@@ -208,5 +168,18 @@ export default class LinotchPreferences extends ExtensionPreferences {
             'Listen for "Hey Assistant"',
             'Keep the microphone listening in the background for "Hey/Hi/OK Assistant" to open the voice assistant hands-free'
         );
+
+        addSwitchRow(
+            voiceGroup,
+            'assistant-sounds-enabled',
+            'Assistant sounds',
+            'Play bloop sounds on expand/collapse and a soft chime when a voice command runs'
+        );
+
+        window.connect('close-request', () => {
+            for (const id of signalIds)
+                settings.disconnect(id);
+            return false;
+        });
     }
 }

@@ -64,5 +64,10 @@
       <summary>Listen for "Hey Assistant" wake word</summary>
       <description>Keep the microphone listening in the background so saying "Hey/Hi/OK Assistant" opens the notch voice assistant automatically.</description>
     </key>
+    <key name="assistant-sounds-enabled" type="b">
+      <default>true</default>
+      <summary>Voice assistant sounds</summary>
+      <description>Play bloop sounds when the voice assistant expands or collapses and a soft chime when a voice command runs.</description>
+    </key>
   </schema>
 </schemalist>

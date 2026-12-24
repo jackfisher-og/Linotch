@@ -3716,6 +3716,7 @@ class NotchInstance {
             this._updateGeometry(true);
             this._startMascotTracking();
             this._spotlightMascot?.queue_repaint();
+            this._extension?._playAssistantSound('assistant-open.wav');
 
             if (this._mascotSpotlightView) {
                 const scaleFactor = this._themeContext?.scale_factor ?? 1;
@@ -3753,6 +3754,7 @@ class NotchInstance {
             this.setVoiceStatus(null, false);
             this._clearCloseTimeout();
             this._stopMascotTracking();
+            this._extension?._playAssistantSound('assistant-close.wav');
 
             if (this._mascotSpotlightView) {
                 const scaleFactor = this._themeContext?.scale_factor ?? 1;
@@ -4364,6 +4366,7 @@ export default class LinotchExtension extends Extension {
         this._mascotShape = this._settings.get_string('mascot-shape') || 'rectangle';
         this._use12HourTime = this._settings.get_boolean('use-12-hour-time');
         this._wakeWordEnabled = this._settings.get_boolean('wake-word-enabled');
+        this._assistantSoundsEnabled = this._settings.get_boolean('assistant-sounds-enabled');
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._instances = new Map();
         this._shelfOwner = null;
@@ -4401,6 +4404,14 @@ export default class LinotchExtension extends Extension {
         this._wakeWordChangedId = this._settings.connect(
             'changed::wake-word-enabled',
             () => this._applyWakeWordEnabled()
+        );
+        this._assistantSoundsChangedId = this._settings.connect(
+            'changed::assistant-sounds-enabled',
+            () => {
+                this._assistantSoundsEnabled = Boolean(
+                    this._settings?.get_boolean('assistant-sounds-enabled')
+                );
+            }
         );
 
         this._monitorsChangedId = Main.layoutManager.connect(
@@ -4592,15 +4603,25 @@ export default class LinotchExtension extends Extension {
             notificationMonitor: this._notificationMonitor,
             closeSpotlight: onClosed => {
                 const active = this._getMascotSpotlightInstance();
+                const runWithChime = () => {
+                    this._scheduleVoiceDelayed(115, () =>
+                        this._playAssistantSound('assistant-chime.wav')
+                    );
+                    onClosed?.();
+                };
                 if (active) {
                     if (this._wakeWordEnabled)
                         this._voiceMonitor?.setMode('wake');
                     else
                         this._voiceMonitor?.stop();
-                    active.winkAndCloseSpotlight(onClosed);
+                    active.winkAndCloseSpotlight(runWithChime);
                 } else {
+                    this._playAssistantSound('assistant-chime.wav');
                     onClosed?.();
                 }
+            },
+            playCommandChime: () => {
+                this._playAssistantSound('assistant-chime.wav');
             },
             dismissSpotlight: () => {
                 const active = this._getMascotSpotlightInstance();
@@ -4630,6 +4651,21 @@ export default class LinotchExtension extends Extension {
             scheduleDelayed: (delayMs, fn) => this._scheduleVoiceDelayed(delayMs, fn),
         });
         return true;
+    }
+
+    _playAssistantSound(filename) {
+        if (!this._assistantSoundsEnabled || !filename || !this.dir)
+            return;
+
+        try {
+            const soundFile = this.dir.get_child('sounds').get_child(filename);
+            if (!soundFile.query_exists(null))
+                return;
+            const player = global.display?.get_sound_player?.();
+            player?.play_from_file(soundFile, `Linotch ${filename}`, null);
+        } catch (_e) {
+            // Ignore audio playback errors
+        }
     }
 
     _scheduleVoiceDelayed(delayMs, fn) {
@@ -5034,6 +5070,10 @@ export default class LinotchExtension extends Extension {
             if (this._wakeWordChangedId) {
                 this._settings.disconnect(this._wakeWordChangedId);
                 this._wakeWordChangedId = null;
+            }
+            if (this._assistantSoundsChangedId) {
+                this._settings.disconnect(this._assistantSoundsChangedId);
+                this._assistantSoundsChangedId = null;
             }
         }
         this._settings = null;

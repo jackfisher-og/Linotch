@@ -1374,6 +1374,7 @@ export function executeVoiceCommand(cmd, ctx) {
         return;
 
     case 'calculate':
+        ctx.playCommandChime?.();
         ctx.showSpotlightStatus(cmd.result.formatted);
         return;
 
