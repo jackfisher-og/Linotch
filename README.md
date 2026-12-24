@@ -55,7 +55,17 @@ Then reload GNOME Shell:
 Enable the extension:
 
 ```bash
+
 gnome-extensions enable linotch@linotch.dev
 ```
 
 Or enable **Linotch** from the GNOME Extensions app.
+
+## Screenshots
+<img width="550" height="228" alt="Screenshot From 2026-12-24 11-56-35" src="https://github.com/user-attachments/assets/d16d946a-77fd-4243-9c5d-b61bc20685e0" />
+<img width="550" height="228" alt="Screenshot From 2026-12-24 11-56-12" src="https://github.com/user-attachments/assets/a5a79a20-12cf-4c46-a6ec-8096a4dd6e42" />
+<img width="550" height="228" alt="Screenshot From 2026-12-24 11-56-00" src="https://github.com/user-attachments/assets/0c41b5d5-039f-422b-88a6-e7f96bf732ea" />
+<img width="550" height="228" alt="Screenshot From 2026-12-24 11-55-48" src="https://github.com/user-attachments/assets/f046962c-5a7d-4242-80c8-b392984d9d86" />
+<img width="550" height="228" alt="Screenshot From 2026-12-24 11-55-33" src="https://github.com/user-attachments/assets/5dfbc137-b710-49da-a3ee-ea3dacaeb7d2" />
+<img width="550" height="228" alt="Screenshot From 2026-12-24 11-55-24" src="https://github.com/user-attachments/assets/bf79875b-a062-4d87-a87a-6a440ff0e763" />
+<img width="550" height="228" alt="Screenshot From 2026-12-24 11-54-21" src="https://github.com/user-attachments/assets/e4bcf5ab-9966-4034-bfa4-54125a099821" />
