@@ -79,6 +79,48 @@ const LOCAL_FILE_EXTENSIONS = new Set([
     'xml', 'html', 'css', 'c', 'cpp', 'h', 'rs', 'go', 'java', 'sh', 'sql',
 ]);
 
+const IMAGE_CONVERT_TYPES = {
+    'png': 'png',
+    'p n g': 'png',
+    'ping': 'png',
+    'jpg': 'jpg',
+    'j p g': 'jpg',
+    'jpeg': 'jpeg',
+    'j peg': 'jpeg',
+    'jay peg': 'jpeg',
+    'webp': 'webp',
+    'web p': 'webp',
+    'ico': 'ico',
+    'i c o': 'ico',
+    'icon': 'ico',
+    'bmp': 'bmp',
+    'b m p': 'bmp',
+    'bitmap': 'bmp',
+    'gif': 'gif',
+    'jif': 'gif',
+    'tiff': 'tiff',
+    'tif': 'tif',
+    'avif': 'avif',
+    'tga': 'tga',
+    'ppm': 'ppm',
+};
+
+function parseSpokenImageType(rawType) {
+    if (!rawType)
+        return null;
+    const cleaned = rawType
+        .toLowerCase()
+        .replace(/^(?:a|an)\s+/i, '')
+        .replace(/^(?:dot\s+|\.)+/i, '')
+        .replace(/\s+(?:file|image|format)$/i, '')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned)
+        return null;
+    return IMAGE_CONVERT_TYPES[cleaned] ?? IMAGE_CONVERT_TYPES[cleaned.replace(/\s+/g, '')] ?? null;
+}
+
 const TERMINAL_CANDIDATES = [
     {
         bin: 'ptyxis',
@@ -2277,7 +2319,29 @@ export function parseVoiceCommand(transcript, wakeWord = 'assistant') {
         }
     }
 
-    // 15c. Open Folder in Terminal ("Open Downloads in terminal", "Open terminal in Linotch")
+    // 15c. Convert Image File ("Convert file photo to jpg", "Convert banner.png to ico")
+    const convertMatch = cleaned.match(
+        /^convert\s+(?:(?:the|my)\s+)?(?:(?:file|image|picture|photo)\s+)?(.+?)\s+(?:to|into)\s+(.+)$/i
+    );
+    if (convertMatch) {
+        let rawSource = convertMatch[1].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        const rawType = convertMatch[2].replace(/^[\s"'`.,:;!?-]+|[\s"'`.,:;!?-]+$/g, '').trim();
+        const targetType = parseSpokenImageType(rawType);
+        if (rawSource && rawType) {
+            let folder = null;
+            const inFolder = rawSource.match(
+                /^(.+?)\s+(?:in|from)\s+(?:(?:the|my)\s+)?(downloads?|documents?|desktop|pictures?|videos?|music|home)(?:\s+(?:folder|directory))?$/i
+            );
+            if (inFolder) {
+                rawSource = inFolder[1].trim();
+                folder = inFolder[2].trim();
+            }
+            if (targetType || /\b(?:file|image|picture|photo)\b/i.test(cleaned))
+                return {type: 'convert_image', query: rawSource, folder, targetType};
+        }
+    }
+
+    // 15d. Open Folder in Terminal ("Open Downloads in terminal", "Open terminal in Linotch")
     const openInTermMatch = cleaned.match(
         /^(?:open(?:\s+up)?|launch)\s+(?:(?:the|my)\s+)?(?:(?:folder|directory)\s+)?(.+?)(?:\s+(?:folder|directory))?\s+(?:in|inside|with)\s+(?:the\s+|a\s+)?terminal$/i
     );
@@ -2522,6 +2586,46 @@ export function executeVoiceCommand(cmd, ctx) {
                 ctx.closeSpotlight(() => launchUri(url));
             else
                 ctx.showSpotlightStatus('Site is unavailable');
+        });
+        return;
+    }
+
+    case 'convert_image': {
+        if (!cmd.targetType) {
+            ctx.showSpotlightStatus('Unsupported image format');
+            return;
+        }
+        if (!ctx.convertImage) {
+            ctx.showSpotlightStatus('Image conversion unavailable');
+            return;
+        }
+
+        ctx.showSpotlightStatus(`Converting to .${cmd.targetType}…`);
+        ctx.convertImage(cmd.query, cmd.targetType, cmd.folder, res => {
+            if (ctx.isSpotlightActive && !ctx.isSpotlightActive())
+                return;
+
+            if (res?.ok && res.dst_name) {
+                const shortName = res.dst_name.length > 26
+                    ? `${res.dst_name.slice(0, 25)}…`
+                    : res.dst_name;
+                ctx.closeSpotlight(() => {
+                    ctx.showToast({
+                        iconName: 'image-x-generic-symbolic',
+                        label: 'Converted',
+                        value: shortName,
+                        color: '#30d158',
+                    });
+                });
+                return;
+            }
+
+            if (res?.error === 'not_found')
+                ctx.showSpotlightStatus('Image file not found');
+            else if (res?.error === 'unsupported_format')
+                ctx.showSpotlightStatus('Unsupported image format');
+            else
+                ctx.showSpotlightStatus('Image conversion failed');
         });
         return;
     }

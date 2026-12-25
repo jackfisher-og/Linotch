@@ -22,6 +22,7 @@ export class VoiceMonitor {
         this._pendingFileResolves = new Map();
         this._pendingFolderResolves = new Map();
         this._pendingPathResolves = new Map();
+        this._pendingImageConverts = new Map();
     }
 
     get active() {
@@ -207,6 +208,31 @@ export class VoiceMonitor {
         }
     }
 
+    convertImage(query, targetType, folderHint, callback) {
+        if (!this._active || this._destroyed || !this._stdinStream) {
+            callback(null);
+            return;
+        }
+
+        const id = ++this._reqSeq;
+        this._pendingImageConverts.set(id, callback);
+
+        const payload = `${JSON.stringify({
+            cmd: 'convert_image',
+            id,
+            query,
+            target_type: targetType,
+            folder: folderHint || null,
+        })}\n`;
+
+        try {
+            this._stdinStream.write_all(this._encoder.encode(payload), null);
+        } catch (_e) {
+            this._pendingImageConverts.delete(id);
+            callback(null);
+        }
+    }
+
     _failPendingResolves() {
         if (this._pendingSiteResolves.size > 0)
             this._pendingSiteResolves.clear();
@@ -218,6 +244,8 @@ export class VoiceMonitor {
             this._pendingFolderResolves.clear();
         if (this._pendingPathResolves.size > 0)
             this._pendingPathResolves.clear();
+        if (this._pendingImageConverts.size > 0)
+            this._pendingImageConverts.clear();
     }
 
     _spawnHelper() {
@@ -398,6 +426,14 @@ export class VoiceMonitor {
             const cb = this._pendingPathResolves.get(msg.id);
             if (cb) {
                 this._pendingPathResolves.delete(msg.id);
+                cb(msg.result ?? null);
+            }
+            break;
+        }
+        case 'image_converted': {
+            const cb = this._pendingImageConverts.get(msg.id);
+            if (cb) {
+                this._pendingImageConverts.delete(msg.id);
                 cb(msg.result ?? null);
             }
             break;

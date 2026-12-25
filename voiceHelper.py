@@ -1880,7 +1880,7 @@ def resolve_folder(query):
     return None
 
 
-def resolve_file(query, folder_hint=None):
+def resolve_file(query, folder_hint=None, allowed_exts=None):
     raw = (query or '').strip()
     if not raw:
         return None
@@ -1912,6 +1912,8 @@ def resolve_file(query, folder_hint=None):
             return
         stem, ext = os.path.splitext(fname)
         ext_low = ext.lower()
+        if allowed_exts and ext_low not in allowed_exts:
+            return
         parent = os.path.basename(os.path.dirname(path))
 
         s1 = _score_fs_candidate(stem_norm, stem_compact, stem_words, fname, stem, parent) if stem_norm else 0.0
@@ -2026,6 +2028,293 @@ def resolve_path(query, kind='auto'):
     return folder_res or file_res
 
 
+# --- Image File Format Conversion (Non-Destructive Copy) ---
+
+_IMAGE_SOURCE_EXTS = frozenset({
+    '.png', '.jpg', '.jpeg', '.webp', '.ico', '.bmp', '.gif',
+    '.tiff', '.tif', '.avif', '.heic', '.heif', '.svg', '.tga', '.ppm', '.pgm', '.pbm',
+})
+
+_IMAGE_TARGET_EXT_MAP = {
+    'png': 'png',
+    'jpg': 'jpg',
+    'jpeg': 'jpeg',
+    'webp': 'webp',
+    'ico': 'ico',
+    'icon': 'ico',
+    'bmp': 'bmp',
+    'bitmap': 'bmp',
+    'gif': 'gif',
+    'tiff': 'tiff',
+    'tif': 'tif',
+    'avif': 'avif',
+    'tga': 'tga',
+    'ppm': 'ppm',
+}
+
+_PIL_FORMAT_MAP = {
+    'png': 'PNG',
+    'jpg': 'JPEG',
+    'jpeg': 'JPEG',
+    'webp': 'WEBP',
+    'ico': 'ICO',
+    'bmp': 'BMP',
+    'gif': 'GIF',
+    'tiff': 'TIFF',
+    'tif': 'TIFF',
+    'tga': 'TGA',
+    'ppm': 'PPM',
+}
+
+_GDK_PIXBUF_FORMAT_MAP = {
+    'png': 'png',
+    'jpg': 'jpeg',
+    'jpeg': 'jpeg',
+    'bmp': 'bmp',
+    'ico': 'ico',
+    'tiff': 'tiff',
+    'tif': 'tiff',
+}
+
+
+def _normalize_target_image_ext(raw_ext):
+    cleaned = re.sub(r'[^a-z0-9]+', '', (raw_ext or '').lower().strip().lstrip('.'))
+    return _IMAGE_TARGET_EXT_MAP.get(cleaned)
+
+
+def _unique_output_path(src_path, target_ext):
+    directory = os.path.dirname(src_path)
+    stem, _ = os.path.splitext(os.path.basename(src_path))
+    ext = f'.{target_ext}'
+    candidate = os.path.join(directory, f'{stem}{ext}')
+    if os.path.abspath(candidate) != os.path.abspath(src_path) and not os.path.exists(candidate):
+        return candidate
+
+    counter = 1
+    while counter < 1000:
+        alt = os.path.join(directory, f'{stem} ({counter}){ext}')
+        if os.path.abspath(alt) != os.path.abspath(src_path) and not os.path.exists(alt):
+            return alt
+        counter += 1
+    return os.path.join(directory, f'{stem}_{int(time.time())}{ext}')
+
+
+def _cleanup_empty_file(path):
+    try:
+        if os.path.exists(path) and os.path.getsize(path) == 0:
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def _convert_via_pillow(src_path, dst_path, target_ext):
+    pil_fmt = _PIL_FORMAT_MAP.get(target_ext)
+    if not pil_fmt:
+        return False
+    try:
+        from PIL import Image
+    except Exception:
+        return False
+
+    try:
+        with Image.open(src_path) as img:
+            out_img = img
+            if pil_fmt in ('JPEG', 'BMP', 'PPM'):
+                if out_img.mode in ('RGBA', 'LA') or (out_img.mode == 'P' and 'transparency' in out_img.info):
+                    rgba = out_img.convert('RGBA')
+                    bg = Image.new('RGB', rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.split()[-1])
+                    out_img = bg
+                elif out_img.mode != 'RGB':
+                    out_img = out_img.convert('RGB')
+            elif pil_fmt == 'ICO':
+                if out_img.mode != 'RGBA':
+                    out_img = out_img.convert('RGBA')
+                max_dim = min(256, max(out_img.width, out_img.height))
+                sizes = [(s, s) for s in (256, 128, 64, 48, 32, 16) if s <= max_dim] or [(min(256, out_img.width), min(256, out_img.height))]
+                out_img.save(dst_path, format='ICO', sizes=sizes)
+                return os.path.isfile(dst_path) and os.path.getsize(dst_path) > 0
+
+            save_kwargs = {}
+            if pil_fmt == 'JPEG':
+                save_kwargs['quality'] = 92
+            elif pil_fmt == 'WEBP':
+                save_kwargs['quality'] = 90
+            out_img.save(dst_path, format=pil_fmt, **save_kwargs)
+            return os.path.isfile(dst_path) and os.path.getsize(dst_path) > 0
+    except Exception:
+        _cleanup_empty_file(dst_path)
+        return False
+
+
+def _convert_via_imagemagick(src_path, dst_path, target_ext):
+    tool = shutil.which('magick') or shutil.which('convert')
+    if not tool:
+        return False
+
+    # Use [0] frame selector for multi-frame inputs like animated GIF/ICO
+    src_arg = f'{src_path}[0]' if not src_path.lower().endswith('.svg') else src_path
+    cmd = [tool, src_arg]
+    if target_ext in ('jpg', 'jpeg', 'bmp', 'ppm'):
+        cmd += ['-background', 'white', '-alpha', 'remove', '-alpha', 'off']
+    if target_ext == 'ico':
+        cmd += ['-define', 'icon:auto-resize=256,128,64,48,32,16']
+    elif target_ext in ('jpg', 'jpeg', 'webp'):
+        cmd += ['-quality', '92']
+    cmd.append(dst_path)
+
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if res.returncode == 0 and os.path.isfile(dst_path) and os.path.getsize(dst_path) > 0:
+            return True
+    except Exception:
+        pass
+    _cleanup_empty_file(dst_path)
+    return False
+
+
+def _convert_via_ffmpeg(src_path, dst_path, target_ext):
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        return False
+
+    cmd = [ffmpeg, '-v', 'error', '-y', '-i', src_path]
+    if target_ext == 'ico':
+        cmd += ['-vf', "scale='min(256,iw)':'min(256,ih)':force_original_aspect_ratio=decrease"]
+    cmd += ['-frames:v', '1']
+    if target_ext in ('jpg', 'jpeg'):
+        cmd += ['-q:v', '2']
+    elif target_ext == 'avif':
+        cmd += ['-still-picture', '1']
+    cmd.append(dst_path)
+
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if res.returncode == 0 and os.path.isfile(dst_path) and os.path.getsize(dst_path) > 0:
+            return True
+    except Exception:
+        pass
+    _cleanup_empty_file(dst_path)
+    return False
+
+
+def _convert_via_gdk_pixbuf(src_path, dst_path, target_ext):
+    gdk_fmt = _GDK_PIXBUF_FORMAT_MAP.get(target_ext)
+    if not gdk_fmt:
+        return False
+    try:
+        import gi
+        gi.require_version('GdkPixbuf', '2.0')
+        from gi.repository import GdkPixbuf
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file(src_path)
+        if gdk_fmt == 'ico' and (pixbuf.get_width() > 256 or pixbuf.get_height() > 256):
+            scale = min(256.0 / pixbuf.get_width(), 256.0 / pixbuf.get_height())
+            pixbuf = pixbuf.scale_simple(
+                max(1, int(round(pixbuf.get_width() * scale))),
+                max(1, int(round(pixbuf.get_height() * scale))),
+                GdkPixbuf.InterpType.BILINEAR,
+            )
+        pixbuf.savev(dst_path, gdk_fmt, [], [])
+        return os.path.isfile(dst_path) and os.path.getsize(dst_path) > 0
+    except Exception:
+        _cleanup_empty_file(dst_path)
+        return False
+
+
+def _rasterize_svg_temp(svg_path):
+    rsvg = shutil.which('rsvg-convert')
+    if not rsvg:
+        return None
+    fd, tmp_png = tempfile.mkstemp(prefix='linotch_svg_', suffix='.png')
+    os.close(fd)
+    try:
+        res = subprocess.run(
+            [rsvg, '-o', tmp_png, svg_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        if res.returncode == 0 and os.path.isfile(tmp_png) and os.path.getsize(tmp_png) > 0:
+            return tmp_png
+    except Exception:
+        pass
+    try:
+        os.remove(tmp_png)
+    except Exception:
+        pass
+    return None
+
+
+def convert_image_file(query, target_type, folder_hint=None):
+    target_ext = _normalize_target_image_ext(target_type)
+    if not target_ext:
+        return {'ok': False, 'error': 'unsupported_format'}
+
+    # Find matching image file (supports direct path too)
+    src_path = None
+    expanded = os.path.expanduser((query or '').strip())
+    if (expanded.startswith('/') or expanded.startswith('~')) and os.path.isfile(expanded):
+        _, ext = os.path.splitext(expanded)
+        if ext.lower() in _IMAGE_SOURCE_EXTS:
+            src_path = expanded
+    if not src_path:
+        found = resolve_file(query, folder_hint=folder_hint, allowed_exts=_IMAGE_SOURCE_EXTS)
+        if not found:
+            return {'ok': False, 'error': 'not_found'}
+        src_path = found['path']
+
+    dst_path = _unique_output_path(src_path, target_ext)
+    work_src = src_path
+    tmp_raster = None
+
+    try:
+        if src_path.lower().endswith('.svg'):
+            if target_ext == 'png' and shutil.which('rsvg-convert'):
+                res = subprocess.run(
+                    [shutil.which('rsvg-convert'), '-o', dst_path, src_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                if res.returncode == 0 and os.path.isfile(dst_path) and os.path.getsize(dst_path) > 0:
+                    return {
+                        'ok': True,
+                        'src_name': os.path.basename(src_path),
+                        'dst_name': os.path.basename(dst_path),
+                        'dst_path': dst_path,
+                        'dst_uri': pathlib.Path(dst_path).as_uri(),
+                        'ext': target_ext,
+                    }
+            tmp_raster = _rasterize_svg_temp(src_path)
+            if tmp_raster:
+                work_src = tmp_raster
+
+        converted = (
+            _convert_via_pillow(work_src, dst_path, target_ext)
+            or _convert_via_imagemagick(work_src, dst_path, target_ext)
+            or _convert_via_ffmpeg(work_src, dst_path, target_ext)
+            or _convert_via_gdk_pixbuf(work_src, dst_path, target_ext)
+        )
+
+        if converted:
+            return {
+                'ok': True,
+                'src_name': os.path.basename(src_path),
+                'dst_name': os.path.basename(dst_path),
+                'dst_path': dst_path,
+                'dst_uri': pathlib.Path(dst_path).as_uri(),
+                'ext': target_ext,
+            }
+
+        return {'ok': False, 'error': 'conversion_failed'}
+    finally:
+        if tmp_raster:
+            try:
+                os.remove(tmp_raster)
+            except Exception:
+                pass
+
+
 def watch_stdin():
     try:
         for line in sys.stdin:
@@ -2120,6 +2409,23 @@ def watch_stdin():
                         emit({'type': 'path_resolved', 'id': rid, 'result': result})
 
                 threading.Thread(target=_run_resolve_path, daemon=True).start()
+                continue
+
+            if isinstance(msg, dict) and msg.get('cmd') == 'convert_image':
+                req_id = msg.get('id')
+                query = msg.get('query') or ''
+                target_type = msg.get('target_type') or ''
+                folder_hint = msg.get('folder') or None
+
+                def _run_convert_image(rid=req_id, q=query, tt=target_type, folder=folder_hint):
+                    try:
+                        result = convert_image_file(q, tt, folder_hint=folder)
+                    except Exception:
+                        result = {'ok': False, 'error': 'conversion_failed'}
+                    if not _stop_event.is_set():
+                        emit({'type': 'image_converted', 'id': rid, 'result': result})
+
+                threading.Thread(target=_run_convert_image, daemon=True).start()
     except Exception:
         pass
     finally:
